@@ -3,6 +3,7 @@ import sys
 from types import SimpleNamespace
 
 from src.services.process_service import ProcessService
+from src.domain.models.task import Task, TaskCreate
 
 
 class FakeProcess:
@@ -29,6 +30,11 @@ class FakeProcess:
 def test_process_service_marks_task_stopped_when_process_exits(monkeypatch, tmp_path):
     fake_process = FakeProcess(pid=4321)
     events = []
+
+    monkeypatch.setattr(
+        "src.services.process_service.find_task_by_id_sync",
+        lambda task_id: Task(id=task_id, **TaskCreate(task_name="task-a", keyword="a", description="fixture").model_dump()),
+    )
 
     async def run_scenario():
         service = ProcessService()
@@ -98,14 +104,34 @@ def test_process_service_adds_debug_limit_arg_when_env_enabled(monkeypatch):
     monkeypatch.setenv("SPIDER_DEBUG_LIMIT", "1")
     service = ProcessService()
 
-    command = service._build_spawn_command("task-a")
+    command = service._build_spawn_command(42)
 
     assert command == [
         sys.executable,
         "-u",
         "spider_v2.py",
-        "--task-name",
-        "task-a",
+        "--task-id",
+        "42",
         "--debug-limit",
         "1",
     ]
+
+def test_member_failure_still_pauses_task_without_sending_admin_notification(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from src import scraper
+    from src.failure_guard import FailureGuard
+
+    guard = FailureGuard(str(tmp_path / "guard.json"), threshold=2)
+    notify = AsyncMock()
+    monkeypatch.setattr(scraper, "FAILURE_GUARD", guard)
+    monkeypatch.setattr(scraper, "send_ntfy_notification", notify)
+    task_key = "__owner_member_task_42"
+    for _ in range(2):
+        asyncio.run(scraper._record_task_failure(
+            {"task_name": "Shared", "keyword": "camera"}, "fixture failure",
+            cookie_path=None, task_key=task_key, notify_admin=False,
+        ))
+    assert guard.should_skip_start(task_key, cookie_path=None).skip
+    assert not guard.should_skip_start("Shared", cookie_path=None).skip
+    notify.assert_not_awaited()

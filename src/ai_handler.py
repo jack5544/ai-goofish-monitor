@@ -3,19 +3,12 @@ import base64
 import json
 import os
 import re
-import sys
 import shutil
 import traceback
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
 
 import requests
-
-# 设置标准输出编码为UTF-8，解决Windows控制台编码问题
-if sys.platform.startswith('win'):
-    import codecs
-    sys.stdout = codecs.getwriter('utf-8')(sys.stdout.detach())
-    sys.stderr = codecs.getwriter('utf-8')(sys.stderr.detach())
 
 from src.config import (
     AI_DEBUG_MODE,

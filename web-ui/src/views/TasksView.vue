@@ -3,6 +3,7 @@ import { computed, ref, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useTasks } from '@/composables/useTasks'
+import { useAuth } from '@/composables/useAuth'
 import type { Task, TaskUpdate } from '@/types/task.d.ts'
 import { parseTaskFormDefaults } from '@/lib/taskFormQuery'
 import TaskCreateDialog from '@/components/tasks/TaskCreateDialog.vue'
@@ -189,7 +190,7 @@ async function handleToggleEnabled(task: Task, enabled: boolean) {
 
 async function fetchAccountOptions() {
   try {
-    accountOptions.value = await listAccounts()
+    if (useAuth().isAdmin.value) accountOptions.value = await listAccounts()
   } catch (e) {
     toast({
       title: t('tasks.toasts.loadAccountsFailed'),

@@ -101,11 +101,31 @@ def secrets_compare(left: str, right: str) -> bool:
     return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
+def console_session(request: Request, sessions: WebSessionService = Depends(get_web_session_service)):
+    """Default HTTP API boundary, including the legacy write endpoints."""
+    session = require_web_session(request, sessions)
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        require_csrf(request, session, sessions)
+    request.state.console_session = session
+    return session
+
+
+def administrator_session(session: WebSessionRecord = Depends(console_session)):
+    if not session.is_admin:
+        raise HTTPException(status_code=403, detail={"code": "administrator_required"})
+    return session
+
+
 # 服务依赖注入
 def get_task_service() -> TaskService:
     """获取任务管理服务实例"""
     repository = SqliteTaskRepository()
     return TaskService(repository)
+
+
+def get_scoped_task_service(request: Request, service: TaskService = Depends(get_task_service)):
+    session = getattr(request.state, "console_session", None)
+    return service.for_owner(session.user_id) if session else service
 
 
 def get_notification_service() -> NotificationService:

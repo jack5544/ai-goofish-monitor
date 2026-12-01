@@ -10,6 +10,7 @@ import re
 from src.config import STATE_FILE
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.scraper import scrape_xianyu
+from src.services.web_session_service import ADMIN_USER_ID
 
 
 async def main():
@@ -31,7 +32,10 @@ async def main():
     parser.add_argument("--debug-limit", type=int, default=0, help="调试模式：每个任务仅处理前 N 个新商品（0 表示无限制）")
     parser.add_argument("--config", type=str, help="指定任务配置文件路径（传入时优先读取 JSON）")
     parser.add_argument("--task-name", type=str, help="只运行指定名称的单个任务 (用于定时任务调度)")
+    parser.add_argument("--task-id", type=int, help="由控制台按稳定任务 ID 启动")
     args = parser.parse_args()
+    if args.task_id is not None and (args.config or args.task_name):
+        parser.error("--task-id cannot be combined with --config or --task-name")
 
     if args.config:
         if not os.path.exists(args.config):
@@ -43,8 +47,22 @@ async def main():
             sys.exit(f"错误: 读取或解析配置文件 '{args.config}' 失败: {e}")
     else:
         repository = SqliteTaskRepository()
-        tasks = await repository.find_all()
-        tasks_config = [task.dict() for task in tasks]
+        if args.task_id is not None:
+            task = await repository.find_by_id(args.task_id)
+            if task is None or not task.enabled:
+                sys.exit("任务不存在或已禁用。")
+            if task.owner_id != ADMIN_USER_ID and (task.decision_mode == "ai" or task.visual_filter_enabled):
+                sys.exit("用户 AI 计费尚未启用。")
+            tasks_config = [task.model_dump()]
+        else:
+            tasks_config = [
+                task.model_dump() for task in await repository.find_all()
+                if task.owner_id == ADMIN_USER_ID
+            ]
+    if args.task_name:
+        tasks_config = [task for task in tasks_config if task.get("task_name") == args.task_name]
+        if len(tasks_config) != 1:
+            sys.exit("任务名称不存在或不唯一。")
 
     def normalize_keywords(value):
         if value is None:

@@ -3,7 +3,7 @@
 整合所有路由和服务
 """
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -23,6 +23,8 @@ from src.api.routes import (
     watchlist,
 )
 from src.api.dependencies import (
+    administrator_session,
+    console_session,
     set_process_service,
     set_scheduler_service,
     set_task_generation_service,
@@ -54,6 +56,7 @@ async def _sync_task_runtime_status(task_id: int, is_running: bool) -> None:
     await websocket.broadcast_message(
         "task_status_changed",
         {"id": task_id, "is_running": is_running},
+        owner_id=task.owner_id,
     )
 
 
@@ -117,22 +120,27 @@ app = FastAPI(
 
 # 注册路由
 app.include_router(auth.router)
-app.include_router(selection_bridge.router)
-app.include_router(selection_library.router)
-app.include_router(watchlist.router)
-app.include_router(tasks.router)
-app.include_router(dashboard.router)
-app.include_router(logs.router)
-app.include_router(settings.router)
-app.include_router(prompts.router)
-app.include_router(results.router)
-app.include_router(login_state.router)
+app.include_router(selection_bridge.router, dependencies=[Depends(administrator_session)])
+app.include_router(selection_library.router, dependencies=[Depends(administrator_session)])
+app.include_router(watchlist.router, dependencies=[Depends(administrator_session)])
+app.include_router(tasks.router, dependencies=[Depends(console_session)])
+app.include_router(dashboard.router, dependencies=[Depends(console_session)])
+app.include_router(logs.router, dependencies=[Depends(administrator_session)])
+app.include_router(settings.router, dependencies=[Depends(administrator_session)])
+app.include_router(prompts.router, dependencies=[Depends(administrator_session)])
+app.include_router(results.router, dependencies=[Depends(console_session)])
+app.include_router(login_state.router, dependencies=[Depends(administrator_session)])
 app.include_router(websocket.router)
-app.include_router(accounts.router)
+app.include_router(accounts.router, dependencies=[Depends(administrator_session)])
 
 # 挂载静态文件
 # 旧的静态文件目录（用于截图等）
-app.mount("/static", StaticFiles(directory="static"), name="static")
+@app.get("/static/{asset_path:path}", dependencies=[Depends(administrator_session)])
+async def read_legacy_static(request: Request, asset_path: str):
+    return await legacy_static.get_response(asset_path, request.scope)
+
+
+legacy_static = StaticFiles(directory="static")
 
 # 挂载 Vue 3 前端构建产物
 # 注意：需要在所有 API 路由之后挂载，以避免覆盖 API 路由
@@ -149,7 +157,6 @@ async def health_check():
 
 
 # 认证状态检查端点由 src/api/routes/auth.py 提供
-from fastapi import Request
 from fastapi.responses import FileResponse
 
 

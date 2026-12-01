@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAuth } from '@/composables/useAuth'
 import type { Task, TaskGenerateRequest } from '@/types/task.d.ts'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -28,6 +29,7 @@ const emit = defineEmits<{
   (e: 'submit', data: EmittedData): void
 }>()
 const { t } = useI18n()
+const { isAdmin } = useAuth()
 
 const form = ref<any>({})
 const accountStrategy = ref<'auto' | 'fixed' | 'rotate'>('auto')
@@ -155,6 +157,11 @@ watch(() => [props.mode, props.initialData, props.defaultValues, props.defaultAc
     cronMode.value = isPresetCronValue(cronVal) ? 'preset' : 'custom'
   }
 
+  if (!isAdmin.value) {
+    form.value.decision_mode = 'keyword'
+    form.value.account_strategy = 'auto'
+    form.value.account_state_file = null
+  }
   accountStrategy.value = form.value.account_strategy || (props.defaultAccount ? 'fixed' : 'auto')
   selectedAccountStateFile.value =
     form.value.account_state_file || props.defaultAccount || AUTO_ACCOUNT_VALUE
@@ -276,7 +283,7 @@ function handleSubmit() {
               <SelectValue :placeholder="t('tasks.form.decisionModePlaceholder')" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="ai">{{ t('tasks.form.aiMode') }}</SelectItem>
+              <SelectItem v-if="isAdmin" value="ai">{{ t('tasks.form.aiMode') }}</SelectItem>
               <SelectItem value="keyword">{{ t('tasks.form.keywordMode') }}</SelectItem>
             </SelectContent>
           </Select>
@@ -367,7 +374,7 @@ function handleSubmit() {
           </Tabs>
         </div>
       </div>
-      <div class="grid gap-2 sm:grid-cols-4 sm:items-center sm:gap-4">
+      <div v-if="isAdmin" class="grid gap-2 sm:grid-cols-4 sm:items-center sm:gap-4">
         <Label class="sm:text-right">{{ t('tasks.form.accountStrategyLabel') }}</Label>
         <div class="space-y-2 sm:col-span-3">
           <select

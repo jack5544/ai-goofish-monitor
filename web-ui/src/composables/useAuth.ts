@@ -3,10 +3,12 @@ import { wsService } from '@/services/websocket'
 
 // localStorage 仅作为 UI 提示；真正的授权来自服务端 HttpOnly 会话 cookie。
 const username = ref<string | null>(localStorage.getItem('auth_username'))
+const role = ref<'admin' | 'user' | null>(null)
 const isLoggedIn = ref(localStorage.getItem('auth_logged_in') === 'true')
 let sessionProbe: Promise<boolean> | null = null
 
-function setAuthenticated(user: string) {
+function setAuthenticated(user: string, userRole: 'admin' | 'user' | undefined) {
+  role.value = userRole === 'admin' ? 'admin' : 'user'
   username.value = user
   isLoggedIn.value = true
 
@@ -18,6 +20,7 @@ function setAuthenticated(user: string) {
 
 function clearAuthState(redirect = true) {
   username.value = null
+  role.value = null
   isLoggedIn.value = false
   sessionProbe = null
   localStorage.removeItem('auth_username')
@@ -50,8 +53,8 @@ export function useAuth() {
           clearAuthState(false)
           return false
         }
-        const data = (await response.json()) as { username?: string }
-        setAuthenticated(data.username || 'admin')
+        const data = (await response.json()) as { username?: string; role?: 'admin' | 'user' }
+        setAuthenticated(data.username || '', data.role)
         return true
       } catch {
         clearAuthState(false)
@@ -75,8 +78,8 @@ export function useAuth() {
 
       if (!response.ok) return false
 
-      const data = (await response.json()) as { username?: string }
-      setAuthenticated(data.username || user)
+      const data = (await response.json()) as { username?: string; role?: 'admin' | 'user' }
+      setAuthenticated(data.username || user, data.role)
       sessionProbe = Promise.resolve(true)
       return true
     } catch (e) {
@@ -99,6 +102,7 @@ export function useAuth() {
 
   return {
     username,
+    isAdmin: computed(() => role.value === "admin"),
     isAuthenticated,
     login,
     logout,

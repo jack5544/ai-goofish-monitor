@@ -1,57 +1,58 @@
-"""
-WebSocket 路由
-提供实时通信功能
-"""
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from typing import Set
 
+"""Session-bound task status updates."""
+import asyncio
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from src.api.dependencies import get_web_session_service
+from src.services.web_session_service import SESSION_COOKIE_NAME
 
 router = APIRouter()
-
-# 全局 WebSocket 连接管理
-active_connections: Set[WebSocket] = set()
+active_connections: dict[WebSocket, str] = {}
 
 
 @router.websocket("/ws")
-async def websocket_endpoint(
-    websocket: WebSocket,
-):
-    """WebSocket 端点"""
-    # 接受连接
+async def websocket_endpoint(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if origin and (
+        urlsplit(origin).scheme not in {"http", "https"}
+        or urlsplit(origin).netloc.lower() != websocket.headers.get("host", "").lower()
+    ):
+        await websocket.close(code=1008)
+        return
+    cookie = websocket.cookies.get(SESSION_COOKIE_NAME)
+    sessions = get_web_session_service()
+    if not cookie or not await asyncio.to_thread(sessions.validate_session, cookie):
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
-    active_connections.add(websocket)
-
+    active_connections[websocket] = cookie
     try:
-        # 保持连接并接收消息
         while True:
-            # 接收客户端消息（如果有的话）
-            data = await websocket.receive_text()
-            # 这里可以处理客户端发送的消息
-            # 目前我们主要用于服务端推送，所以暂时不处理
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=30)
+            except TimeoutError:
+                pass
+            if not await asyncio.to_thread(sessions.validate_session, cookie):
+                await websocket.close(code=1008)
+                return
     except WebSocketDisconnect:
-        active_connections.remove(websocket)
-    except Exception as e:
-        print(f"WebSocket 错误: {e}")
-        if websocket in active_connections:
-            active_connections.remove(websocket)
+        pass
+    finally:
+        active_connections.pop(websocket, None)
 
 
-async def broadcast_message(message_type: str, data: dict):
-    """向所有连接的客户端广播消息"""
-    message = {
-        "type": message_type,
-        "data": data
-    }
-
-    # 移除已断开的连接
-    disconnected = set()
-
-    for connection in active_connections:
+async def broadcast_message(message_type: str, data: dict, *, owner_id: str):
+    sessions = get_web_session_service()
+    for connection, cookie in list(active_connections.items()):
+        session = await asyncio.to_thread(sessions.validate_session, cookie)
         try:
-            await connection.send_json(message)
-        except Exception:
-            disconnected.add(connection)
-
-    # 清理断开的连接
-    for connection in disconnected:
-        active_connections.discard(connection)
+            if session is None:
+                active_connections.pop(connection, None)
+                await connection.close(code=1008)
+            elif session.user_id == owner_id:
+                await connection.send_json({"type": message_type, "data": data})
+        except (RuntimeError, OSError, WebSocketDisconnect):
+            active_connections.pop(connection, None)

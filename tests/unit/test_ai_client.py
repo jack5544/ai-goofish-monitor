@@ -279,17 +279,19 @@ def test_sanitize_no_proxy_noop_without_env(monkeypatch):
 
 def test_sanitize_no_proxy_handles_both_keys(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "::1/128")
-    monkeypatch.setenv("no_proxy", "fe80::1/10")
     _sanitize_no_proxy_env()
     assert os.environ["NO_PROXY"] == "::1"
+    monkeypatch.setenv("no_proxy", "fe80::1/10")
+    _sanitize_no_proxy_env()
     assert os.environ["no_proxy"] == "fe80::1"
 
 
 def test_sanitize_no_proxy_unwraps_bracketed_ipv6(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,::1,[::1]")
-    monkeypatch.setenv("no_proxy", "[::1/128],10.0.0.0/8,[not-ipv6]")
     _sanitize_no_proxy_env()
     assert os.environ["NO_PROXY"] == "localhost,127.0.0.1,::1,::1"
+    monkeypatch.setenv("no_proxy", "[::1/128],10.0.0.0/8,[not-ipv6]")
+    _sanitize_no_proxy_env()
     assert os.environ["no_proxy"] == "::1,10.0.0.0/8,[not-ipv6]"
 
 

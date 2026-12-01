@@ -11,6 +11,7 @@ import {
   Settings2,
   ChevronRight
 } from 'lucide-vue-next'
+import { useAuth } from '@/composables/useAuth'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useI18n } from 'vue-i18n'
 
@@ -18,17 +19,18 @@ const emit = defineEmits<{
   (event: 'navigate'): void
 }>()
 const { isConnected } = useWebSocket()
+const { isAdmin } = useAuth()
 const { t } = useI18n()
 
 const navItems = computed(() => [
   { to: '/dashboard', label: t('sidebar.dashboard'), icon: LayoutDashboard },
   { to: '/tasks', label: t('sidebar.tasks'), icon: ListTodo },
-  { to: '/accounts', label: t('sidebar.accounts'), icon: Users },
+  { to: '/accounts', admin: true, label: t('sidebar.accounts'), icon: Users },
   { to: '/results', label: t('sidebar.results'), icon: Layers },
-  { to: '/library', label: t('sidebar.library'), icon: Boxes },
-  { to: '/logs', label: t('sidebar.logs'), icon: Terminal },
-  { to: '/settings', label: t('sidebar.settings'), icon: Settings2 },
-])
+  { to: '/library', admin: true, label: t('sidebar.library'), icon: Boxes },
+  { to: '/logs', admin: true, label: t('sidebar.logs'), icon: Terminal },
+  { to: '/settings', admin: true, label: t('sidebar.settings'), icon: Settings2 },
+].filter((item) => !item.admin || isAdmin.value))
 
 const connectionLabel = computed(() => (
   isConnected.value ? t('sidebar.backendConnected') : t('sidebar.backendConnecting')

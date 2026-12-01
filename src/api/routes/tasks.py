@@ -1,8 +1,8 @@
 """
 任务管理路由
 """
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from typing import List
 import os
 import aiofiles
@@ -10,8 +10,18 @@ from src.api.dependencies import (
     get_process_service,
     get_scheduler_service,
     get_task_generation_service,
-    get_task_service,
+    get_scoped_task_service,
+    get_web_session_service,
+    require_csrf,
+    require_web_session,
 )
+from src.services.visual_reference_store import (
+    MAX_REFERENCE_BYTES,
+    InvalidReferenceImage,
+    VisualReferenceStore,
+    get_visual_reference_store,
+)
+from starlette.concurrency import run_in_threadpool
 from src.services.task_service import TaskService
 from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
@@ -25,16 +35,93 @@ from src.domain.models.task import TaskCreate, TaskUpdate, TaskGenerateRequest
 from src.prompt_utils import generate_criteria
 from src.utils import resolve_task_log_path
 from src.services.account_strategy_service import normalize_account_strategy
-from src.infrastructure.persistence.storage_names import build_result_filename
+from src.infrastructure.persistence.storage_names import TENANT_RESULT_PREFIX, build_result_filename, task_storage_key
 from src.services.price_history_service import delete_price_snapshots
 from src.services.result_storage_service import delete_result_file_records
+from src.services.web_session_service import ADMIN_USER_ID
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+
+
+def _reference_store_for(store, session):
+    return store if session.is_admin else VisualReferenceStore(store.directory / "users" / session.user_id)
+
+
+def _validate_user_task(service, payload, *, decision_mode=None):
+    if (getattr(payload, "keyword", None) or "").strip().lower().startswith(TENANT_RESULT_PREFIX):
+        raise HTTPException(status_code=422, detail={"code": "invalid_keyword"})
+    if service.owner_id in (None, ADMIN_USER_ID):
+        return
+    if (decision_mode or payload.decision_mode) == "ai" or payload.visual_filter_enabled:
+        raise HTTPException(status_code=409, detail={"code": "billing_not_enabled"})
+    if payload.account_state_file or payload.account_strategy == "fixed":
+        raise HTTPException(status_code=403, detail={"code": "administrator_required"})
+    if isinstance(payload, TaskUpdate):
+        payload.is_running = None
+        payload.model_fields_set.discard("is_running")
+    for field in ("ai_prompt_base_file", "ai_prompt_criteria_file"):
+        if hasattr(payload, field):
+            setattr(payload, field, "" if isinstance(payload, TaskCreate) else None)
+            if isinstance(payload, TaskUpdate):
+                payload.model_fields_set.discard(field)
+
+
+@router.post("/visual-references/upload", status_code=201)
+async def upload_visual_reference(
+    request: Request,
+    store: VisualReferenceStore = Depends(get_visual_reference_store),
+    session=Depends(require_csrf),
+):
+    store = _reference_store_for(store, session)
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_REFERENCE_BYTES:
+            raise HTTPException(status_code=413, detail="reference_image_too_large")
+        data.extend(chunk)
+    try:
+        reference_id = await run_in_threadpool(store.save, bytes(data))
+    except InvalidReferenceImage as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"reference_id": reference_id}
+
+
+@router.get("/visual-references/{reference_id}")
+def preview_visual_reference(
+    reference_id: str,
+    store: VisualReferenceStore = Depends(get_visual_reference_store),
+    session=Depends(require_web_session),
+):
+    store = _reference_store_for(store, session)
+    try:
+        path = store.path(reference_id)
+    except (InvalidReferenceImage, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="reference_image_not_found") from exc
+    return FileResponse(
+        path,
+        media_type=f"image/{path.suffix[1:]}",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+def _validate_reference_settings(request, payload, store, session_service):
+    ids = payload.visual_reference_images
+    if not ({"visual_reference_images", "visual_filter_enabled", "visual_similarity_threshold"} & payload.model_fields_set):
+        return
+    if not (ids or payload.visual_filter_enabled) and getattr(request.state, "console_session", None):
+        return
+    session = require_web_session(request, session_service)
+    require_csrf(request, session, session_service)
+    store = _reference_store_for(store, session)
+    try:
+        for reference_id in ids or ():
+            store.path(reference_id)
+    except (InvalidReferenceImage, FileNotFoundError) as exc:
+        raise HTTPException(status_code=422, detail="invalid_visual_reference") from exc
 
 async def _reload_scheduler_if_needed(
     task_service: TaskService,
     scheduler_service: SchedulerService,
 ):
-    tasks = await task_service.get_all_tasks()
+    tasks = await task_service.get_schedulable_tasks()
     await scheduler_service.reload_jobs(tasks)
 
 
@@ -57,7 +144,7 @@ def _validate_final_account_strategy(existing_task, task_update: TaskUpdate) -> 
         raise HTTPException(status_code=400, detail="固定账号模式下必须选择账号。")
 @router.get("", response_model=List[dict])
 async def get_tasks(
-    service: TaskService = Depends(get_task_service),
+    service: TaskService = Depends(get_scoped_task_service),
     scheduler_service: SchedulerService = Depends(get_scheduler_service),
 ):
     """获取所有任务"""
@@ -66,7 +153,7 @@ async def get_tasks(
 @router.get("/{task_id}", response_model=dict)
 async def get_task(
     task_id: int,
-    service: TaskService = Depends(get_task_service),
+    service: TaskService = Depends(get_scoped_task_service),
     scheduler_service: SchedulerService = Depends(get_scheduler_service),
 ):
     """获取单个任务"""
@@ -77,21 +164,31 @@ async def get_task(
 @router.post("/", response_model=dict)
 async def create_task(
     task_create: TaskCreate,
-    service: TaskService = Depends(get_task_service),
+    request: Request,
+    service: TaskService = Depends(get_scoped_task_service),
     scheduler_service: SchedulerService = Depends(get_scheduler_service),
+    store: VisualReferenceStore = Depends(get_visual_reference_store),
+    sessions=Depends(get_web_session_service),
 ):
     """创建新任务"""
+    _validate_user_task(service, task_create)
+    _validate_reference_settings(request, task_create, store, sessions)
     task = await service.create_task(task_create)
     await _reload_scheduler_if_needed(service, scheduler_service)
     return {"message": "任务创建成功", "task": serialize_task(task, scheduler_service)}
 @router.post("/generate", response_model=dict)
 async def generate_task(
     req: TaskGenerateRequest,
-    service: TaskService = Depends(get_task_service),
+    request: Request,
+    service: TaskService = Depends(get_scoped_task_service),
     scheduler_service: SchedulerService = Depends(get_scheduler_service),
     generation_service: TaskGenerationService = Depends(get_task_generation_service),
+    store: VisualReferenceStore = Depends(get_visual_reference_store),
+    sessions=Depends(get_web_session_service),
 ):
     """创建任务。AI模式会生成分析标准，关键词模式直接保存规则。"""
+    _validate_user_task(service, req, decision_mode=req.decision_mode or "ai")
+    _validate_reference_settings(request, req, store, sessions)
     print(f"收到任务生成请求: {req.task_name}，模式: {req.decision_mode}")
 
     try:
@@ -131,8 +228,11 @@ async def generate_task(
 async def get_task_generation_job(
     job_id: str,
     generation_service: TaskGenerationService = Depends(get_task_generation_service),
+    service: TaskService = Depends(get_scoped_task_service),
 ):
     """获取任务生成作业状态"""
+    if service.owner_id not in (None, ADMIN_USER_ID):
+        raise HTTPException(status_code=404, detail="任务生成作业未找到")
     job = await generation_service.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务生成作业未找到")
@@ -141,8 +241,11 @@ async def get_task_generation_job(
 async def update_task(
     task_id: int,
     task_update: TaskUpdate,
-    service: TaskService = Depends(get_task_service),
+    request: Request,
+    service: TaskService = Depends(get_scoped_task_service),
     scheduler_service: SchedulerService = Depends(get_scheduler_service),
+    store: VisualReferenceStore = Depends(get_visual_reference_store),
+    sessions=Depends(get_web_session_service),
 ):
     """更新任务"""
     try:
@@ -153,6 +256,8 @@ async def update_task(
 
         current_mode = getattr(existing_task, "decision_mode", "ai") or "ai"
         target_mode = task_update.decision_mode or current_mode
+        _validate_user_task(service, task_update, decision_mode=target_mode)
+        _validate_reference_settings(request, task_update, store, sessions)
         description_changed = (
             task_update.description is not None
             and task_update.description != existing_task.description
@@ -214,7 +319,7 @@ async def update_task(
 @router.delete("/{task_id}", response_model=dict)
 async def delete_task(
     task_id: int,
-    service: TaskService = Depends(get_task_service),
+    service: TaskService = Depends(get_scoped_task_service),
     process_service: ProcessService = Depends(get_process_service),
     scheduler_service: SchedulerService = Depends(get_scheduler_service),
 ):
@@ -230,7 +335,11 @@ async def delete_task(
     await _reload_scheduler_if_needed(service, scheduler_service)
     try:
         keyword = (task.keyword or "").strip()
-        if keyword:
+        if task.owner_id != ADMIN_USER_ID:
+            storage_key = task_storage_key(keyword, task.owner_id, task_id)
+            await delete_result_file_records(build_result_filename(storage_key))
+            delete_price_snapshots(storage_key)
+        elif keyword:
             remaining_tasks = await service.get_all_tasks()
             keyword_still_in_use = any(
                 (remaining_task.keyword or "").strip() == keyword
@@ -252,7 +361,7 @@ async def delete_task(
 @router.post("/start/{task_id}", response_model=dict)
 async def start_task(
     task_id: int,
-    task_service: TaskService = Depends(get_task_service),
+    task_service: TaskService = Depends(get_scoped_task_service),
     process_service: ProcessService = Depends(get_process_service),
 ):
     """启动单个任务"""
@@ -270,7 +379,7 @@ async def start_task(
 @router.post("/stop/{task_id}", response_model=dict)
 async def stop_task(
     task_id: int,
-    task_service: TaskService = Depends(get_task_service),
+    task_service: TaskService = Depends(get_scoped_task_service),
     process_service: ProcessService = Depends(get_process_service),
 ):
     """停止单个任务"""

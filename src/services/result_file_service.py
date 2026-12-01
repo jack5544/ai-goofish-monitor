@@ -2,7 +2,7 @@
 结果记录富化与文件名校验服务
 """
 
-from src.infrastructure.persistence.storage_names import normalize_keyword_from_filename
+from src.infrastructure.persistence.storage_names import TENANT_RESULT_PREFIX, normalize_keyword_from_filename
 from src.services.price_history_service import (
     build_item_price_context,
     load_price_snapshots,
@@ -14,6 +14,12 @@ from src.services.result_storage_service import load_visible_result_item_ids
 def validate_result_filename(filename: str) -> None:
     if not filename.endswith(".jsonl") or "/" in filename or ".." in filename:
         raise ValueError("无效的文件名")
+
+
+def validate_legacy_result_filename(filename: str) -> None:
+    validate_result_filename(filename)
+    if filename.lower().startswith(TENANT_RESULT_PREFIX):
+        raise ValueError("该结果集不属于当前管理入口")
 
 
 def enrich_records_with_price_insight(records: list[dict], filename: str) -> list[dict]:

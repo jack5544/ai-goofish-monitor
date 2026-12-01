@@ -1,0 +1,184 @@
+
+"""The default console routes enforce identity even when object IDs are known."""
+from contextlib import ExitStack
+from io import BytesIO
+
+from PIL import Image
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from src.api import dependencies as deps
+from src.api.routes import auth
+from src.app import app
+from src.infrastructure.persistence.sqlite_connection import sqlite_connection
+from src.infrastructure.persistence.storage_names import build_result_filename, task_storage_key
+from src.services.result_storage_service import _save_result_record_sync, load_processed_item_ids
+
+
+@pytest.fixture
+def console_clients(tmp_path, monkeypatch, api_context):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "app.sqlite3"))
+    monkeypatch.setenv("WEB_REGISTRATION_ENABLED", "1")
+    monkeypatch.setenv("WEB_SMTP_HOST", "fixture.invalid")
+    monkeypatch.setenv("WEB_SMTP_FROM", "console@example.invalid")
+    deliveries = {}
+    monkeypatch.setattr(auth, "send_registration_email", deliveries.__setitem__)
+    auth.reset_login_rate_limiter()
+    deps.set_web_session_service(None)
+
+    try:
+        with ExitStack() as stack:
+            # No lifespan scheduler or real crawler. The real application/router/auth
+            # composition and SQLite repositories remain in use.
+            for dependency, factory in api_context["app"].dependency_overrides.items():
+                monkeypatch.setitem(app.dependency_overrides, dependency, factory)
+            clients = []
+            for _ in range(3):
+                client = TestClient(app)
+                stack.callback(client.close)
+                clients.append(client)
+            yield (*clients, deliveries)
+    finally:
+        deps.set_web_session_service(None)
+        auth.reset_login_rate_limiter()
+
+
+def signup(client, deliveries, email):
+    assert client.post("/auth/register", json={"email": email, "role": "admin"}).status_code == 202
+    assert client.post("/auth/status", json={"username": email, "password": "fixture-passphrase"}).status_code == 401
+    verification = {"email": email, "code": deliveries[email], "password": "fixture-passphrase", "role": "admin"}
+    assert client.post("/auth/register/verify", json=verification).status_code == 201
+    assert client.post("/auth/register/verify", json=verification).status_code == 400
+    login = client.post("/auth/status", json={"username": email.upper(), "password": "fixture-passphrase"})
+    assert login.status_code == 200, login.text
+    assert login.json()["role"] == "user"
+    return login.json()["user_id"], {"X-CSRF-Token": login.json()["csrf_token"]}
+
+
+def task_payload():
+    return {"task_name": "Shared", "keyword": "camera", "decision_mode": "keyword", "keyword_rules": ["camera"]}
+
+
+def test_verified_users_isolate_tasks_results_and_other_routes(console_clients):
+    a, b, admin, deliveries = console_clients
+    assert admin.get("/api/tasks").status_code == 401
+    with pytest.raises(WebSocketDisconnect):
+        with admin.websocket_connect("/ws"):
+            pass
+
+    owner_a, headers_a = signup(a, deliveries, "a@example.invalid")
+    owner_b, headers_b = signup(b, deliveries, "b@example.invalid")
+    assert owner_a != owner_b
+    assert a.get("/auth/session").json()["user_id"] == owner_a
+    assert a.post("/api/tasks/generate", json=task_payload()).status_code == 403
+    assert a.post("/api/tasks/generate", headers=headers_a, json={**task_payload(), "decision_mode": "ai",
+                  "description": "camera"}).status_code == 409
+    assert a.get("/api/settings/ai").status_code == 403
+    assert a.get("/static/current.png").status_code == 403
+    assert a.get("/api/tasks/visual-references/irrelevant").status_code == 404
+    png = BytesIO()
+    Image.new("RGB", (2, 2)).save(png, format="PNG")
+    upload = a.post("/api/tasks/visual-references/upload", headers=headers_a, content=png.getvalue())
+    assert upload.status_code == 201, upload.text
+    image_url = "/api/tasks/visual-references/" + upload.json()["reference_id"]
+    assert a.get(image_url).content == png.getvalue()
+    assert b.get(image_url).status_code == 404
+    assert a.post("/api/tasks/generate", headers=headers_a, json={
+        **task_payload(), "account_strategy": "fixed", "account_state_file": "state/some.json",
+    }).status_code == 403
+
+    tasks = []
+    for client, owner, headers in [(a, owner_a, headers_a), (b, owner_b, headers_b)]:
+        created = client.post("/api/tasks/generate", headers=headers, json={**task_payload(), "owner_id": "administrator"})
+        assert created.status_code == 200, created.text
+        task = created.json()["task"]
+        assert task["owner_id"] == owner
+        tasks.append(task)
+
+    task_a, task_b = tasks
+    assert task_a["id"] != task_b["id"]
+    assert [row["id"] for row in a.get("/api/tasks").json()] == [task_a["id"]]
+    assert a.get(f'/api/tasks/{task_b["id"]}').status_code == 404
+    assert a.patch(f'/api/tasks/{task_b["id"]}', headers=headers_a, json={"enabled": False}).status_code == 404
+    assert a.get(f'/api/logs/tail?task_id={task_b["id"]}').status_code == 403
+    assert a.post(f'/api/tasks/start/{task_b["id"]}', headers=headers_a).status_code == 404
+    assert a.post(f'/api/tasks/start/{task_a["id"]}', headers=headers_a).status_code == 200
+
+    keys = [task_storage_key(t["keyword"], t["owner_id"], t["id"]) for t in tasks]
+    for key in keys:
+        assert not load_processed_item_ids(key)
+        assert _save_result_record_sync({
+            "搜索关键字": "camera", "任务名称": "Shared", "爬取时间": "2026-12-01T08:00:00",
+            "商品信息": {"商品ID": "1", "商品标题": "camera", "商品链接": "https://example.invalid/item/1"},
+        }, key)
+        assert load_processed_item_ids(key) == {"1"}
+
+    f_a, f_b = map(build_result_filename, keys)
+    assert a.get("/api/results/files").json() == {"files": [f_a]}
+    assert a.get(f"/api/results/{f_a}").json()["total_items"] == 1
+    assert a.get(f"/api/results/files/{f_a}").status_code == 200
+    assert a.get(f"/api/results/files/{f_b}").status_code == 404
+    assert a.get(f"/api/results/{f_b}/export").status_code == 404
+    assert a.delete(f"/api/results/files/{f_b}", headers=headers_a).status_code == 404
+    assert b.get(f"/api/results/{f_b}").json()["total_items"] == 1
+    owned = a.post("/api/tasks/generate", headers=headers_a, json=task_payload()).json()["task"]
+    other_key = task_storage_key(owned["keyword"], owner_a, owned["id"])
+    assert _save_result_record_sync({
+        "搜索关键字": "camera", "任务名称": "Shared", "爬取时间": "2026-12-01T09:00:00",
+        "商品信息": {"商品ID": "2", "商品标题": "camera", "商品链接": "https://example.invalid/item/2"},
+    }, other_key)
+    dashboard = a.get("/api/dashboard/summary").json()
+    assert dashboard["summary"]["scanned_items"] == 2
+    assert {row["task_id"]: row["filename"] for row in dashboard["task_summaries"]} == {
+        task_a["id"]: f_a, owned["id"]: build_result_filename(other_key),
+    }
+
+    assert admin.post("/auth/status", json={"username": "admin", "password": "admin123"}).status_code == 200
+    assert admin.get("/api/results/files").json() == {"files": []}
+    assert admin.get("/api/tasks").json() == []
+    assert admin.get(f"/api/results/{f_b}").status_code == 404
+
+
+def test_disabled_and_expired_registration(console_clients, monkeypatch):
+    a, _, _, deliveries = console_clients
+    monkeypatch.setenv("WEB_REGISTRATION_ENABLED", "0")
+    assert a.get("/auth/registration").json() == {"enabled": False}
+    assert a.post("/auth/register", json={"email": "expired@example.invalid"}).status_code == 404
+    monkeypatch.setenv("WEB_REGISTRATION_ENABLED", "1")
+    email = "expired@example.invalid"
+    assert a.post("/auth/register", json={"email": email}).status_code == 202
+    with sqlite_connection() as conn:
+        conn.execute("UPDATE email_verifications SET expires_at = 0 WHERE email = ?", (email,))
+        conn.commit()
+    assert a.post("/auth/register/verify", json={
+        "email": email, "code": deliveries[email], "password": "fixture-passphrase",
+    }).status_code == 400
+
+
+def test_runtime_notifications_follow_session_owner(console_clients, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from src.api.routes import websocket
+    from src.services.web_session_service import SESSION_COOKIE_NAME
+
+    a, b, _, deliveries = console_clients
+    owner_a, _ = signup(a, deliveries, "events-a@example.invalid")
+    signup(b, deliveries, "events-b@example.invalid")
+    sockets = [AsyncMock(), AsyncMock()]
+    active = {sock: client.cookies.get(SESSION_COOKIE_NAME) for sock, client in zip(sockets, (a, b))}
+    monkeypatch.setattr(websocket, "active_connections", active)
+
+    event = {"id": 9, "is_running": True}
+    asyncio.run(websocket.broadcast_message("task_status_changed", event, owner_id=owner_a))
+    sockets[0].send_json.assert_awaited_once_with({"type": "task_status_changed", "data": event})
+    sockets[1].send_json.assert_not_awaited()
+
+    assert a.post("/auth/logout").status_code == 204
+    asyncio.run(websocket.broadcast_message("task_status_changed", event, owner_id=owner_a))
+    sockets[0].close.assert_awaited_once_with(code=1008)
+    assert sockets[0] not in active
+    sockets[1].send_json.assert_not_awaited()

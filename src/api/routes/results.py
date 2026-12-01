@@ -1,7 +1,7 @@
 """
 结果文件管理路由
 """
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from enum import Enum
 
@@ -29,7 +29,33 @@ from src.services.result_storage_service import (
 from src.services.selection_bridge_service import display_fingerprint
 
 
-router = APIRouter(prefix="/api/results", tags=["results"])
+from src.api.dependencies import get_scoped_task_service
+from src.services.task_service import TaskService
+from src.infrastructure.persistence.storage_names import build_result_filename, task_storage_key, TENANT_RESULT_PREFIX
+from src.services.web_session_service import ADMIN_USER_ID
+
+
+def result_scope(owner_id, tasks):
+    if owner_id is None:
+        return lambda name: True
+    if owner_id == ADMIN_USER_ID:
+        return lambda name: not name.lower().startswith(TENANT_RESULT_PREFIX)
+    owned = {
+        build_result_filename(task_storage_key(task.keyword, task.owner_id, task.id))
+        for task in tasks
+    }
+    return owned.__contains__
+
+
+async def require_owned_result(request: Request, tasks: TaskService = Depends(get_scoped_task_service)):
+    filename = request.path_params.get("filename")
+    if tasks.owner_id and filename is not None and not result_scope(tasks.owner_id, await tasks.get_all_tasks())(filename):
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+
+router = APIRouter(
+    prefix="/api/results", tags=["results"], dependencies=[Depends(require_owned_result)]
+)
 
 DEFAULT_EXPORT_FILENAME = "export.csv"
 
@@ -48,9 +74,10 @@ def _build_download_headers(export_name: str) -> dict[str, str]:
 
 
 @router.get("/files")
-async def get_result_files():
+async def get_result_files(tasks: TaskService = Depends(get_scoped_task_service)):
     """获取所有结果文件列表"""
-    return {"files": await list_result_filenames()}
+    visible = result_scope(tasks.owner_id, await tasks.get_all_tasks()) if tasks.owner_id else result_scope(None, ())
+    return {"files": [name for name in await list_result_filenames() if visible(name)]}
 
 
 @router.get("/files/{filename:path}")

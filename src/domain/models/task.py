@@ -116,6 +116,7 @@ class Task(BaseModel):
 
     model_config = ConfigDict(use_enum_values=True, extra="ignore")
 
+    owner_id: str = "administrator"
     id: Optional[int] = None
     task_name: str
     enabled: bool

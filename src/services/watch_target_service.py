@@ -9,7 +9,7 @@ from src.infrastructure.config.settings import SelectionBridgeSettings
 from src.infrastructure.persistence.sqlite_watch_target_repository import (
     SqliteWatchTargetRepository,
 )
-from src.services.result_file_service import validate_result_filename
+from src.services.result_file_service import validate_legacy_result_filename
 from src.services.result_storage_service import load_visible_result_item
 from src.services.selection_bridge_service import (
     SelectionBridgeError,
@@ -108,7 +108,7 @@ class WatchTargetService:
 
     async def add_from_result(self, result_set: str, item_id: str) -> dict:
         try:
-            validate_result_filename(result_set)
+            validate_legacy_result_filename(result_set)
         except ValueError as exc:
             raise WatchTargetError(422, "invalid_result_set", str(exc)) from exc
         item_id = str(item_id or "").strip()

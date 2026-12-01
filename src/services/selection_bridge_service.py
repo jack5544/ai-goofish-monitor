@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from src.infrastructure.config.settings import SelectionBridgeSettings
-from src.services.result_file_service import validate_result_filename
+from src.services.result_file_service import validate_legacy_result_filename
 from src.services.result_storage_service import query_result_records
 
 
@@ -833,7 +833,7 @@ class SelectionBridgeService:
             raise SelectionBridgeError(422, "duplicate_selection", "选择中包含重复商品")
 
         try:
-            validate_result_filename(request.result_set)
+            validate_legacy_result_filename(request.result_set)
         except ValueError as exc:
             raise SelectionBridgeError(422, "invalid_result_set", str(exc))
 

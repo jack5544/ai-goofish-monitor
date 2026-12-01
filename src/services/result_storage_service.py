@@ -10,7 +10,7 @@ from datetime import datetime
 
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
 from src.infrastructure.persistence.sqlite_connection import sqlite_connection
-from src.infrastructure.persistence.storage_names import build_result_filename
+from src.infrastructure.persistence.storage_names import TENANT_RESULT_PREFIX, build_result_filename
 from src.services.price_history_service import parse_price_value
 from src.services.result_blacklist_service import (
     match_blacklist_keywords,
@@ -156,7 +156,14 @@ def _save_result_record_sync(record: dict, keyword: str) -> bool:
     item = record.get("商品信息", {}) or {}
     analysis = record.get("ai_analysis", {}) or {}
     link = str(item.get("商品链接") or "")
-    link_unique_key = _get_link_unique_key(link) if link else _fallback_unique_key(record, item)
+    user_task = keyword.startswith(TENANT_RESULT_PREFIX)
+    item_id = normalize_search_item_id(item.get("商品ID"))
+    if user_task and not item_id:
+        return False
+    link_unique_key = (
+        f"item:{item_id}" if user_task else
+        _get_link_unique_key(link) if link else _fallback_unique_key(record, item)
+    )
     keyword_hit_count = analysis.get("keyword_hit_count", 0)
     try:
         keyword_hit_count = int(keyword_hit_count)
@@ -164,7 +171,7 @@ def _save_result_record_sync(record: dict, keyword: str) -> bool:
         keyword_hit_count = 0
 
     with sqlite_connection() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             INSERT OR IGNORE INTO result_items (
                 result_filename, keyword, task_name, crawl_time, publish_time, price,
@@ -192,7 +199,22 @@ def _save_result_record_sync(record: dict, keyword: str) -> bool:
             ),
         )
         conn.commit()
-    return True
+    return cursor.rowcount > 0 if user_task else True
+
+
+def normalize_search_item_id(value: object) -> str:
+    item_id = str(value or "").strip()
+    return "" if item_id == "未知ID" else item_id
+
+
+def load_processed_item_ids(keyword: str) -> set[str]:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn:
+        rows = conn.execute(
+            "SELECT item_id FROM result_items WHERE result_filename = ?",
+            (build_result_filename(keyword),),
+        ).fetchall()
+    return {item_id for row in rows if (item_id := normalize_search_item_id(row["item_id"]))}
 
 
 def load_processed_link_keys(keyword: str) -> set[str]:
