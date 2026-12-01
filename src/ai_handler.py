@@ -28,6 +28,7 @@ from src.services.ai_response_parser import (
     extract_ai_response_content,
     parse_ai_response_json,
 )
+from src.services.ai_usage_service import usage_operation
 from src.services.ai_request_compat import (
     CHAT_COMPLETIONS_API_MODE,
     RESPONSES_API_MODE,
@@ -289,6 +290,15 @@ async def send_ntfy_notification(product_data, reason):
 
 
 async def get_ai_analysis(product_data, image_paths=None, prompt_text=""):
+    item = (product_data.get("商品信息") or {}).get("商品ID")
+    with usage_operation("item_analysis", item_id=str(item) if item is not None else None) as journal:
+        result = await _get_ai_analysis(product_data, image_paths, prompt_text)
+        if result:
+            journal.accept()
+        return result
+
+
+async def _get_ai_analysis(product_data, image_paths=None, prompt_text=""):
     """将完整的商品JSON数据和所有图片发送给 AI 进行分析（异步）。"""
     if not client:
         safe_print("   [AI分析] 错误：AI客户端未初始化，跳过分析。")

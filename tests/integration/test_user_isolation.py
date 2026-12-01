@@ -213,3 +213,28 @@ def test_manual_funding_moves_balance_through_default_routes(console_clients):
     assert [row["amount"] for row in new["entries"]] == ["12.30", "3.00"]
     assert "receipt" not in new["entries"][0]
     assert b.get("/api/wallet").json()["balance"] == "3.00"
+
+def test_provider_prices_are_admin_only_and_match_saved_supplier(console_clients, monkeypatch):
+    a, _, admin, deliveries = console_clients
+    signup(a, deliveries, "price-member@example.invalid")
+    settings = "/api/settings/ai/pricing"
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://meter.example.invalid/v1?opaque=fixture")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "model-fixture")
+    assert a.get(settings).status_code == 403
+    response = admin.post("/auth/status", json={"username": "admin", "password": "admin123"})
+    headers = {"X-CSRF-Token": response.json()["csrf_token"]}
+    target = admin.get(settings).json()["target"]["token"]
+    payload = {"target": target, "input_rate": "2.35", "output_rate": "15", "cached_rate": "0.05"}
+    assert admin.put(settings, json=payload).status_code == 403
+    first = admin.put(settings, headers=headers, json=payload)
+    assert first.status_code == 200, first.text
+    card = first.json()["pricing"]
+    assert card["model"] == "model-fixture"
+    assert card["provider_host"] == "meter.example.invalid"
+    assert card["input_rate"] == "2.35" and card["multiplier_bps"] == 15000
+    assert "opaque" not in first.text and "provider_key" not in card
+    assert admin.get(settings).json() == first.json()
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "another-model")
+    assert admin.get(settings).json()["pricing"] is None
+    assert admin.put(settings, headers=headers, json=payload).status_code == 409
+    assert admin.get(settings).json()["pricing"] is None

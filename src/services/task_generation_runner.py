@@ -7,6 +7,8 @@ import aiofiles
 
 from src.domain.models.task import TaskCreate, TaskGenerateRequest
 from src.prompt_utils import generate_criteria
+from src.services.ai_usage_service import usage_operation
+from src.services.web_session_service import ADMIN_USER_ID
 from src.services.scheduler_service import SchedulerService
 from src.services.task_generation_service import TaskGenerationService
 from src.services.task_service import TaskService
@@ -92,11 +94,16 @@ async def run_ai_generation_job(
         async def report_progress(step_key: str, message: str) -> None:
             await advance_job(generation_service, job_id, step_key, message)
 
-        generated_criteria = await generate_criteria(
-            user_description=req.description or "",
-            reference_file_path="prompts/macbook_criteria.txt",
-            progress_callback=report_progress,
-        )
+        with usage_operation(
+            "criteria_generation", owner_id=task_service.owner_id or ADMIN_USER_ID, job_id=job_id,
+        ) as journal:
+            generated_criteria = await generate_criteria(
+                user_description=req.description or "",
+                reference_file_path="prompts/macbook_criteria.txt",
+                progress_callback=report_progress,
+            )
+            if generated_criteria:
+                journal.accept()
 
         await advance_job(
             generation_service,

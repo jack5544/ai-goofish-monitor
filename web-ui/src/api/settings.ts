@@ -176,3 +176,25 @@ export async function updateLoginState(content: string): Promise<{ message: stri
 export async function deleteLoginState(): Promise<{ message: string }> {
   return await http('/api/login-state', { method: 'DELETE' })
 }
+
+export interface AiRates {
+  input_rate: string
+  output_rate: string
+  cached_rate: string | null
+  image_rate: string | null
+}
+
+interface AiPricingResponse {
+  target: { token: string; provider_host: string; model: string } | null
+  pricing: (AiRates & { id: number; provider_host: string; model: string }) | null
+}
+
+export function getAiPricing() {
+  return http<AiPricingResponse>('/api/settings/ai/pricing')
+}
+
+export function saveAiPricing(payload: AiRates & { target: string }) {
+  return http<AiPricingResponse>('/api/settings/ai/pricing', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  })
+}

@@ -2,19 +2,24 @@
 设置管理路由
 """
 import os
+from hashlib import sha256
+from dataclasses import asdict
 from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from src.api.dependencies import get_process_service
+from src.api.dependencies import administrator_session, get_process_service
 from src.infrastructure.config.env_manager import env_manager
 from src.infrastructure.config.settings import (
     AISettings,
     reload_settings,
     scraper_settings,
 )
+from src.services.ai_pricing_service import AIPricingService, provider_identity
+from src.services.ai_usage_service import usage_operation
+from src.services.web_session_service import WebSessionRecord
 from src.services.ai_request_compat import (
     CHAT_COMPLETIONS_API_MODE,
     RESPONSES_API_MODE,
@@ -285,6 +290,55 @@ async def update_ai_settings(settings: AISettingsModel):
     return {"message": "AI设置已成功更新"}
 
 
+class AIPricingRequest(BaseModel):
+    target: str = Field(min_length=64, max_length=64)
+    input_rate: str = Field(max_length=16)
+    output_rate: str = Field(max_length=16)
+    cached_rate: str | None = Field(default=None, max_length=16)
+    image_rate: str | None = Field(default=None, max_length=16)
+
+
+def _pricing_response(card):
+    if card is None:
+        return None
+    result = asdict(card)
+    result.pop("provider_key")
+    result.pop("actor")
+    return result
+
+
+def _pricing_target():
+    base_url = env_manager.get_value("OPENAI_BASE_URL", "")
+    model = env_manager.get_value("OPENAI_MODEL_NAME", "").strip()
+    try:
+        key, host = provider_identity(base_url)
+    except ValueError:
+        return base_url, model, None
+    if not model:
+        return base_url, model, None
+    token = sha256(f"{key}:{model}".encode()).hexdigest()
+    return base_url, model, {"token": token, "provider_host": host, "model": model}
+
+
+@router.get("/ai/pricing")
+def get_ai_pricing(admin: WebSessionRecord = Depends(administrator_session)):
+    base_url, model, target = _pricing_target()
+    pricing = AIPricingService().active(base_url, model) if target else None
+    return {"target": target, "pricing": _pricing_response(pricing)}
+
+
+@router.put("/ai/pricing")
+def put_ai_pricing(payload: AIPricingRequest, admin: WebSessionRecord = Depends(administrator_session)):
+    base_url, model, target = _pricing_target()
+    if not target or target["token"] != payload.target:
+        raise HTTPException(409, detail={"code": "pricing_target_changed", "message": "供应商或模型设置已变化，请重新加载费率。"})
+    try:
+        card = AIPricingService().save(base_url, model, admin.user_id, **payload.model_dump(exclude={"target"}))
+    except ValueError as exc:
+        raise HTTPException(422, detail={"code": "invalid_pricing", "message": str(exc)}) from exc
+    return {"target": target, "pricing": _pricing_response(card)}
+
+
 @router.post("/ai/test")
 async def test_ai_settings(settings: dict):
     """测试AI模型设置是否有效"""
@@ -300,6 +354,7 @@ async def test_ai_settings(settings: dict):
             "api_key": api_key,
             "base_url": settings.get("OPENAI_BASE_URL", ""),
             "timeout": httpx.Timeout(30.0),
+            "max_retries": 0,
         }
 
         proxy_url = settings.get("PROXY_URL", "")
@@ -309,39 +364,42 @@ async def test_ai_settings(settings: dict):
         model_name = settings.get("OPENAI_MODEL_NAME", "")
         client = OpenAI(**client_params)
         messages = [{"role": "user", "content": AI_TEST_PROMPT}]
-        api_mode = CHAT_COMPLETIONS_API_MODE
+        with usage_operation("connection_test", base_url=client_params["base_url"]) as journal:
+            api_mode = CHAT_COMPLETIONS_API_MODE
 
-        try:
-            response = create_ai_response_sync(
-                client,
-                api_mode,
-                build_ai_request_params(
+            try:
+                response = create_ai_response_sync(
+                    client,
                     api_mode,
-                    model=model_name,
-                    messages=messages,
-                    max_output_tokens=AI_TEST_MAX_OUTPUT_TOKENS,
-                ),
-            )
-        except Exception as exc:
-            if not is_chat_completions_api_unsupported_error(exc):
-                raise
-            api_mode = RESPONSES_API_MODE
-            response = create_ai_response_sync(
-                client,
-                api_mode,
-                build_ai_request_params(
+                    build_ai_request_params(
+                        api_mode,
+                        model=model_name,
+                        messages=messages,
+                        max_output_tokens=AI_TEST_MAX_OUTPUT_TOKENS,
+                    ),
+                )
+            except Exception as exc:
+                if not is_chat_completions_api_unsupported_error(exc):
+                    raise
+                api_mode = RESPONSES_API_MODE
+                response = create_ai_response_sync(
+                    client,
                     api_mode,
-                    model=model_name,
-                    messages=messages,
-                    max_output_tokens=AI_TEST_MAX_OUTPUT_TOKENS,
-                ),
-            )
+                    build_ai_request_params(
+                        api_mode,
+                        model=model_name,
+                        messages=messages,
+                        max_output_tokens=AI_TEST_MAX_OUTPUT_TOKENS,
+                    ),
+                )
 
-        return {
-            "success": True,
-            "message": "AI模型连接测试成功！",
-            "response": extract_ai_response_content(response),
-        }
+            content = extract_ai_response_content(response)
+            journal.accept()
+            return {
+                "success": True,
+                "message": "AI模型连接测试成功！",
+                "response": content,
+            }
     except Exception as exc:
         return {
             "success": False,
