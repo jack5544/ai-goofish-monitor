@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
+import { uploadVisualReference, visualReferenceUrl } from '@/api/tasks'
+import { Button } from '@/components/ui/button'
 import { useI18n } from 'vue-i18n'
 import { useAuth } from '@/composables/useAuth'
 import type { Task, TaskGenerateRequest } from '@/types/task.d.ts'
@@ -27,6 +29,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'submit', data: EmittedData): void
+  (e: 'uploading', value: boolean): void
 }>()
 const { t } = useI18n()
 const { isAdmin } = useAuth()
@@ -36,6 +39,85 @@ const accountStrategy = ref<'auto' | 'fixed' | 'rotate'>('auto')
 const selectedAccountStateFile = ref(AUTO_ACCOUNT_VALUE)
 const keywordRulesInput = ref('')
 const cronMode = ref<'preset' | 'custom'>('preset')
+const referenceError = ref('')
+const uploading = ref(false)
+const draggingReferences = ref(false)
+const brokenPreviews = ref(new Set<string>())
+let activeUpload: AbortController | undefined
+const referenceIds = computed<string[]>(() => form.value.visual_reference_images ?? [])
+const referenceLimit = 5
+const referenceTypes = ['image/jpeg', 'image/png', 'image/webp']
+const referenceUploadDisabled = computed(() => uploading.value || referenceIds.value.length >= referenceLimit)
+
+function cancelUpload() {
+  activeUpload?.abort()
+  activeUpload = undefined
+  uploading.value = false
+  emit('uploading', false)
+}
+
+onBeforeUnmount(cancelUpload)
+
+function selectReferences(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  void addReferences(files)
+}
+
+function dragReferences(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = referenceUploadDisabled.value ? 'none' : 'copy'
+  draggingReferences.value = !referenceUploadDisabled.value
+}
+
+function leaveReferenceZone(event: DragEvent) {
+  const zone = event.currentTarget as HTMLElement
+  if (event.relatedTarget instanceof Node && zone.contains(event.relatedTarget)) return
+  draggingReferences.value = false
+}
+
+function dropReferences(event: DragEvent) {
+  draggingReferences.value = false
+  void addReferences(Array.from(event.dataTransfer?.files ?? []))
+}
+
+async function addReferences(files: File[]) {
+  if (!files.length || uploading.value) return
+  referenceError.value = ''
+  if (referenceIds.value.length + files.length > referenceLimit) {
+    referenceError.value = 'tooManyFiles'
+    return
+  }
+  const controller = new AbortController()
+  activeUpload = controller
+  uploading.value = true
+  emit('uploading', true)
+  try {
+    for (const file of files) {
+      if (!referenceTypes.includes(file.type) || file.size === 0 || file.size > 5 * 1024 * 1024) {
+        referenceError.value = 'invalidFile'
+        continue
+      }
+      const timeout = window.setTimeout(() => controller.abort(), 30000)
+      try {
+        const { reference_id } = await uploadVisualReference(file, controller.signal)
+        if (activeUpload !== controller) break
+        if (!referenceIds.value.includes(reference_id)) {
+          form.value.visual_reference_images = [...referenceIds.value, reference_id]
+        }
+      } catch {
+        if (activeUpload === controller) referenceError.value = 'uploadFailed'
+      } finally {
+        window.clearTimeout(timeout)
+      }
+      if (controller.signal.aborted) break
+    }
+  } finally {
+    if (activeUpload === controller) cancelUpload()
+  }
+}
 
 // 常用 cron 预设选项
 const cronPresets = computed(() => [
@@ -96,6 +178,10 @@ function parseKeywordText(text: string): string[] {
 }
 
 watch(() => [props.mode, props.initialData, props.defaultValues, props.defaultAccount], () => {
+  cancelUpload()
+  draggingReferences.value = false
+  referenceError.value = ''
+  brokenPreviews.value.clear()
   const defaultValues = props.defaultValues || {}
   if (props.mode === 'edit' && props.initialData) {
     form.value = {
@@ -158,7 +244,6 @@ watch(() => [props.mode, props.initialData, props.defaultValues, props.defaultAc
   }
 
   if (!isAdmin.value) {
-    form.value.decision_mode = 'keyword'
     form.value.account_strategy = 'auto'
     form.value.account_state_file = null
   }
@@ -191,6 +276,7 @@ function handleAccountStateFileChange(event: Event) {
 }
 
 function handleSubmit() {
+  if (uploading.value) return
   if (!form.value.task_name || !form.value.keyword) {
     toast({
       title: t('tasks.form.validation.incomplete'),
@@ -256,6 +342,12 @@ function handleSubmit() {
   submitData.account_strategy = currentAccountStrategy
   submitData.analyze_images = submitData.analyze_images !== false
   submitData.keyword_rules = decisionMode === 'keyword' ? keywordRules : []
+  delete submitData.visual_similarity_threshold
+  if (decisionMode === 'keyword' && submitData.visual_filter_enabled && !referenceIds.value.length) {
+    referenceError.value = 'referenceRequired'
+    document.getElementById('visual-reference-file')?.focus()
+    return
+  }
   if (decisionMode === 'keyword' && !submitData.description) {
     submitData.description = ''
   }
@@ -265,7 +357,7 @@ function handleSubmit() {
 </script>
 
 <template>
-  <form id="task-form" @submit.prevent="handleSubmit">
+  <form id="task-form" novalidate @submit.prevent="handleSubmit">
     <div class="grid gap-6 py-4">
       <div class="grid gap-2 sm:grid-cols-4 sm:items-center sm:gap-4">
         <Label for="task-name" class="sm:text-right">{{ t('tasks.form.taskName') }}</Label>
@@ -283,7 +375,7 @@ function handleSubmit() {
               <SelectValue :placeholder="t('tasks.form.decisionModePlaceholder')" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem v-if="isAdmin" value="ai">{{ t('tasks.form.aiMode') }}</SelectItem>
+              <SelectItem value="ai">{{ t('tasks.form.aiMode') }}</SelectItem>
               <SelectItem value="keyword">{{ t('tasks.form.keywordMode') }}</SelectItem>
             </SelectContent>
           </Select>
@@ -325,6 +417,55 @@ function handleSubmit() {
           />
         </div>
       </div>
+
+      <fieldset v-if="form.decision_mode === 'keyword'" class="space-y-3 rounded-xl border border-border p-3">
+        <legend class="px-1 text-sm font-semibold">{{ t('tasks.form.visual.title') }}</legend>
+        <div class="flex items-center gap-2">
+          <Switch id="visual-enabled" v-model="form.visual_filter_enabled" />
+          <Label for="visual-enabled">{{ t('tasks.form.visual.enable') }}</Label>
+        </div>
+        <div v-if="form.visual_filter_enabled" class="space-y-3">
+          <div class="space-y-2 rounded-md border border-dashed p-3"
+            :class="draggingReferences ? 'border-primary bg-primary/10' : 'border-border'"
+            @dragover="dragReferences" @dragleave="leaveReferenceZone" @drop.prevent="dropReferences">
+            <Label for="visual-reference-file">{{ t('tasks.form.visual.choose') }}</Label>
+            <Input id="visual-reference-file" type="file" :accept="referenceTypes.join(',')" multiple
+              :disabled="referenceUploadDisabled"
+              :aria-invalid="['invalidFile', 'tooManyFiles', 'referenceRequired'].includes(referenceError)"
+              aria-describedby="visual-reference-drop-hint visual-reference-hint visual-reference-status"
+              @change="selectReferences" />
+            <p id="visual-reference-drop-hint" class="text-xs text-muted-foreground">
+              {{ t('tasks.form.visual.dropHint') }}
+            </p>
+            <p id="visual-reference-hint" class="text-xs text-muted-foreground">
+              {{ t('tasks.form.visual.hint', { limit: referenceLimit }) }}
+            </p>
+          </div>
+          <div v-if="referenceIds.length" class="flex flex-wrap gap-2">
+            <div v-for="(id, index) in referenceIds" :key="id" class="w-24 space-y-1">
+              <img v-if="!brokenPreviews.has(id)" :src="visualReferenceUrl(id)"
+                :alt="t('tasks.form.visual.preview', { index: index + 1 })"
+                class="aspect-square w-full rounded-md border border-border object-contain"
+                @error="brokenPreviews.add(id)" />
+              <div v-else class="grid aspect-square place-items-center rounded-md border border-border p-1 text-center text-xs text-muted-foreground">
+                {{ t('tasks.form.visual.previewFailed') }}
+              </div>
+              <Button type="button" variant="outline" size="sm" class="w-full" :disabled="uploading"
+                :aria-label="t('tasks.form.visual.removeNamed', { index: index + 1 })"
+                @click="form.visual_reference_images = referenceIds.filter((value) => value !== id)">
+                {{ t('tasks.form.visual.remove') }}
+              </Button>
+            </div>
+          </div>
+        </div>
+        <div id="visual-reference-status" role="status" class="min-h-4 text-xs">
+          <span v-if="uploading">{{ t('tasks.form.visual.uploading') }}</span>
+          <span v-else-if="referenceError" class="text-destructive">{{ t(`tasks.form.visual.${referenceError}`, { limit: referenceLimit }) }}</span>
+        </div>
+        <Button v-if="uploading" type="button" variant="outline" size="sm" @click="cancelUpload">
+          {{ t('common.cancel') }}
+        </Button>
+      </fieldset>
 
       <div class="grid gap-2 sm:grid-cols-4 sm:items-center sm:gap-4">
         <Label class="sm:text-right">{{ t('tasks.form.priceRange') }}</Label>

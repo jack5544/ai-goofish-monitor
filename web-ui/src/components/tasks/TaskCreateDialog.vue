@@ -32,6 +32,7 @@ const route = useRoute()
 const isFormOpen = ref(false)
 const isProgressOpen = ref(false)
 const isSubmitting = ref(false)
+const isUploadingReference = ref(false)
 const defaultAccountPath = ref('')
 const defaultValues = ref({})
 const {
@@ -136,9 +137,10 @@ watch(pollingError, (value) => {
         :default-account="defaultAccountPath"
         :default-values="defaultValues"
         @submit="(data) => handleCreateTask(data as TaskGenerateRequest)"
+        @uploading="isUploadingReference = $event"
       />
       <DialogFooter>
-        <Button type="submit" form="task-form" :disabled="isSubmitting">
+        <Button type="submit" form="task-form" :disabled="isSubmitting || isUploadingReference">
           {{ isSubmitting ? t('tasks.createDialog.submitting') : t('tasks.createDialog.submit') }}
         </Button>
       </DialogFooter>

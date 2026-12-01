@@ -34,6 +34,8 @@ from src.services.task_service import TaskService
 from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
 from src.services.task_log_cleanup_service import cleanup_task_logs
+from src.services.task_run_service import recover_expired_runs
+from src.services.task_generation_runner import run_ai_generation_job
 from src.services.task_generation_service import TaskGenerationService
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
@@ -51,9 +53,10 @@ task_generation_service = TaskGenerationService()
 async def _sync_task_runtime_status(task_id: int, is_running: bool) -> None:
     task_service = TaskService(SqliteTaskRepository())
     task = await task_service.get_task(task_id)
-    if not task or task.is_running == is_running:
+    if not task:
         return
-    await task_service.update_task_status(task_id, is_running)
+    if task.is_running != is_running:
+        await task_service.update_task_status(task_id, is_running)
     await websocket.broadcast_message(
         "task_status_changed",
         {"id": task_id, "is_running": is_running},
@@ -85,13 +88,19 @@ async def lifespan(app: FastAPI):
     task_service = TaskService(task_repo)
     tasks_list = await task_service.get_all_tasks()
 
+    active_runs = recover_expired_runs()
     for task in tasks_list:
-        if task.is_running:
+        if task.is_running and task.id not in active_runs:
             await task_service.update_task_status(task.id, False)
 
     # 加载定时任务
     await scheduler_service.reload_jobs(tasks_list)
     scheduler_service.start()
+    for job_id, owner_id, generation_request in task_generation_service.restore_unfinished():
+        task_generation_service.track(run_ai_generation_job(
+            job_id=job_id, req=generation_request, task_service=task_service.for_owner(owner_id),
+            scheduler_service=scheduler_service, generation_service=task_generation_service,
+        ))
     watchlist_scheduler = maybe_start_watchlist_scheduler(
         watchlist.get_watchlist_service(),
         watchlist_settings,

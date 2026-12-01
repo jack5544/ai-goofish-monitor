@@ -22,6 +22,9 @@ export interface Task {
   region?: string | null;
   decision_mode: 'ai' | 'keyword';
   keyword_rules: string[];
+  visual_filter_enabled?: boolean;
+  visual_reference_images?: string[];
+  visual_similarity_threshold?: number;
   is_running: boolean;
 }
 
@@ -72,5 +75,8 @@ export interface TaskGenerateRequest {
   new_publish_option?: string | null;
   region?: string | null;
   decision_mode?: 'ai' | 'keyword';
+  visual_filter_enabled?: boolean;
+  visual_reference_images?: string[];
+  visual_similarity_threshold?: number;
   keyword_rules?: string[];
 }

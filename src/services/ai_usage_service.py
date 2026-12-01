@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from src.infrastructure.persistence.sqlite_connection import init_schema, sqlite_connection
+from src.services.ai_billing_service import (
+    close_unaccepted, finalize, has_unresolved_attempt, operation_record, pending_error, reserve, write_receipt,
+)
+from src.services.wallet_service import WalletError
 from src.services.ai_pricing_service import AIPricingService, Usage, provider_identity
 from src.services.web_session_service import ADMIN_USER_ID
 
@@ -77,7 +81,7 @@ def _has_images(value):
 
 
 class UsageOperation:
-    def __init__(self, purpose, owner_id, task_id, job_id, item_id, run_id, base_url):
+    def __init__(self, purpose, owner_id, task_id, job_id, item_id, run_id, base_url, operation_key):
         self.id = uuid4().hex
         self.purpose = purpose
         self.owner_id = owner_id
@@ -86,10 +90,27 @@ class UsageOperation:
         self.item_id = item_id
         self.run_id = run_id
         self.base_url = base_url
+        self.operation_key = operation_key
+        self.paid = owner_id != ADMIN_USER_ID
+        self.output_bound = None
+        self.image_bound = None
         self.ordinal = 0
         self.card = None
         self.last_received = None
         self.selected = None
+
+    def replay(self):
+        if not self.paid or not self.operation_key:
+            return None
+        with sqlite_connection() as conn:
+            init_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            record = operation_record(conn, self.owner_id, self.operation_key)
+            if record is None:
+                return None
+            result = finalize(conn, record)
+            conn.commit()
+            return result
 
     def attempt(self, client, mode, params):
         model = str(params.get("model") or "")
@@ -108,6 +129,9 @@ class UsageOperation:
         with sqlite_connection() as conn:
             if self.ordinal == 0:
                 init_schema(conn)
+            if self.paid:
+                conn.execute("BEGIN IMMEDIATE")
+            if self.ordinal == 0:
                 conn.execute(
                     """INSERT INTO ai_operations
                     (id, owner_id, purpose, task_id, job_id, item_id, run_id, provider_key,
@@ -116,6 +140,8 @@ class UsageOperation:
                     (self.id, self.owner_id, self.purpose, self.task_id, self.job_id, self.item_id, self.run_id,
                      provider_key, host, model, self.card.id if self.card else None, _now()),
                 )
+            if self.paid:
+                self.output_bound, self.image_bound = reserve(conn, self, self.card, params)
             conn.execute(
                 """INSERT INTO ai_attempts(id, operation_id, ordinal, protocol, request_hash,
                    had_images, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'sending', ?)""",
@@ -134,6 +160,10 @@ class UsageOperation:
         costs = self.card.costs(usage, had_images=had_images) if exact is not None else None
         if costs and max(costs) > 2**63 - 1:
             costs = None
+        over_bound = self.paid and usage is not None and (
+            usage.input_tokens > self.card.input_token_bound or usage.output_tokens > self.output_bound
+            or (usage.images is not None and usage.images > self.image_bound)
+        )
         with sqlite_connection() as conn:
             conn.execute(
                 """UPDATE ai_attempts SET state = 'received', usage_json = ?, input_tokens = ?,
@@ -146,8 +176,11 @@ class UsageOperation:
                  _field(response, "_request_id"), _field(response, "id"), _field(response, "model"),
                  _now(), attempt_id),
             )
+            if over_bound:
+                conn.execute("INSERT INTO ai_attempt_risks VALUES (?, 'usage_over_bound')", (attempt_id,))
             conn.commit()
         self.last_received = attempt_id
+
 
     def failed(self, attempt_id, exc):
         status = getattr(exc, "status_code", None)
@@ -161,18 +194,41 @@ class UsageOperation:
             )
             conn.commit()
 
-    def accept(self):
+        return pending_error() if self.paid and state == "unknown" else None
+
+    def accept(self, result=None):
         self.selected = self.last_received
+        if not self.paid:
+            return result
+        if self.selected is None or result is None:
+            raise WalletError("ai_no_valid_result", "该次 AI 请求未取得有效判断。")
+        with sqlite_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            write_receipt(conn, self.id, self.selected, result)
+            conn.commit()
+        return self.replay()
+
+    def link_task(self, task_id):
+        if self.ordinal or self.paid:
+            with sqlite_connection() as conn:
+                conn.execute(
+                    """UPDATE ai_operations SET task_id = ? WHERE owner_id = ?
+                       AND (id = ? OR (job_id = ? AND purpose = 'criteria_generation'))""",
+                    (task_id, self.owner_id, self.id, self.job_id),
+                )
+                conn.commit()
 
     def close(self):
         if not self.ordinal:
             return
         with sqlite_connection() as conn:
-            pending = conn.execute(
-                """SELECT 1 FROM ai_attempts WHERE operation_id = ? AND
-                   (state IN ('sending','unknown') OR (state = 'received' AND supplier_cost IS NULL)) LIMIT 1""",
-                (self.id,),
-            ).fetchone()
+            if self.paid:
+                conn.execute("BEGIN IMMEDIATE")
+            pending = has_unresolved_attempt(conn, self.id)
+            if self.paid:
+                record = operation_record(conn, self.owner_id, self.operation_key)
+                pending = pending or record["state"] == "pending"
+                close_unaccepted(conn, record, pending=pending)
             state = "pending_reconciliation" if pending else "succeeded" if self.selected else "failed"
             conn.execute(
                 "UPDATE ai_operations SET state = ?, selected_attempt_id = ?, finished_at = ? WHERE id = ?",
@@ -182,12 +238,12 @@ class UsageOperation:
 
 
 @contextmanager
-def usage_operation(purpose, *, owner_id=ADMIN_USER_ID, task_id=None, job_id=None, item_id=None, run_id=None, base_url=None):
+def usage_operation(purpose, *, owner_id=ADMIN_USER_ID, task_id=None, job_id=None, item_id=None, run_id=None, base_url=None, operation_key=None):
     existing = _current.get()
     if existing is not None:
         yield existing
         return
-    journal = UsageOperation(purpose, owner_id, task_id, job_id, item_id, run_id, base_url)
+    journal = UsageOperation(purpose, owner_id, task_id, job_id, item_id, run_id, base_url, operation_key)
     token = _current.set(journal)
     try:
         yield journal

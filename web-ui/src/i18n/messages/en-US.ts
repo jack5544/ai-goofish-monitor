@@ -83,7 +83,10 @@ const enUS = {
     "title": "My balance",
     "users": "Users and balances",
     "contact": "Contact an administrator to add funds.",
-    "balance": "Available balance",
+    "balance": "Ledger balance",
+    "available": "Available balance",
+    "held": "Held",
+    "pending": "Of which pending review",
     "source": "Source",
     "amount": "Amount in RMB",
     "balanceAfter": "Balance after posting",
@@ -109,6 +112,7 @@ const enUS = {
     "preview": "Preview funding",
     "confirmed": "Posted. Transaction ID",
     "kinds": {
+      "ai_charge": "AI charge",
       "registration_gift": "Registration gift",
       "recharge": "Manual top-up",
       "gift": "Manual gift",
@@ -286,6 +290,8 @@ const enUS = {
   },
   settings: {
     pricing: {
+      inputBound: "Verified input token bound",
+      inputBoundHint: "Enter the per-request ceiling confirmed by the provider, including tokens for images. Leave blank to suspend member billing.",
       "title": "Provider pricing",
       "hint": "Save the provider URL and model first. Leave the image rate blank when images are billed as input tokens.",
       "input_rate": "Input (RMB per million tokens)",

@@ -16,6 +16,7 @@ from src.config import STATE_FILE
 from src.failure_guard import FailureGuard
 from src.infrastructure.persistence.sqlite_task_repository import find_task_by_id_sync
 from src.infrastructure.persistence.storage_names import task_storage_key
+from src.services.task_run_service import finish_run, new_run
 from src.services.web_session_service import ADMIN_USER_ID
 from src.utils import build_task_log_path
 
@@ -88,7 +89,7 @@ class ProcessService:
         log_file_handle = open(log_file_path, "a", encoding="utf-8")
         return log_file_path, log_file_handle
 
-    def _build_spawn_command(self, task_id: int) -> list[str]:
+    def _build_spawn_command(self, task_id: int, run_id: str | None = None) -> list[str]:
         command = [
             sys.executable,
             "-u",
@@ -96,6 +97,8 @@ class ProcessService:
             "--task-id",
             str(task_id),
         ]
+        if run_id:
+            command.extend(["--run-id", run_id])
         debug_limit = str(os.getenv(SPIDER_DEBUG_LIMIT_ENV, "")).strip()
         if debug_limit.isdigit() and int(debug_limit) > 0:
             command.extend(["--debug-limit", debug_limit])
@@ -105,13 +108,14 @@ class ProcessService:
         self,
         task_id: int,
         log_file_handle: TextIO,
+        run_id: str | None = None,
     ) -> asyncio.subprocess.Process:
         preexec_fn = os.setsid if sys.platform != "win32" else None
         child_env = os.environ.copy()
         child_env["PYTHONIOENCODING"] = "utf-8"
         child_env["PYTHONUTF8"] = "1"
         return await asyncio.create_subprocess_exec(
-            *self._build_spawn_command(task_id),
+            *self._build_spawn_command(task_id, run_id),
             stdout=log_file_handle,
             stderr=log_file_handle,
             preexec_fn=preexec_fn,
@@ -125,12 +129,13 @@ class ProcessService:
         process: asyncio.subprocess.Process,
         log_file_path: str,
         log_file_handle: TextIO,
+        run_id: str,
     ) -> None:
         self.processes[task_id] = process
         self.log_paths[task_id] = log_file_path
         self.log_handles[task_id] = log_file_handle
         self.task_names[task_id] = task_name
-        self.exit_watchers[task_id] = asyncio.create_task(self._watch_process_exit(process))
+        self.exit_watchers[task_id] = asyncio.create_task(self._watch_process_exit(process, run_id))
 
     async def start_task(self, task_id: int, task_name: str) -> bool:
         if task_id in self._starting:
@@ -151,8 +156,6 @@ class ProcessService:
         if not task or not task.enabled:
             return False
         is_admin = task.owner_id == ADMIN_USER_ID
-        if not is_admin and (task.decision_mode == "ai" or task.visual_filter_enabled):
-            return False
         task_name = task.task_name
         guard_key = task_name if is_admin else task_storage_key(task.keyword, task.owner_id, task_id)
         decision = self.failure_guard.should_skip_start(
@@ -165,15 +168,19 @@ class ProcessService:
 
         log_file_path = ""
         log_file_handle = None
+        run_id = new_run(task.owner_id, task_id)
+        if run_id is None:
+            return False
         try:
             log_file_path, log_file_handle = self._open_log_file(task_id, task_name)
-            process = await self._spawn_process(task_id, log_file_handle)
+            process = await self._spawn_process(task_id, log_file_handle, run_id)
         except Exception as exc:
+            finish_run(run_id, "failed", "worker_start_failed")
             self._close_log_handle(log_file_handle)
             print(f"启动任务 '{task_name}' 失败: {exc}")
             return False
 
-        self._register_runtime(task_id, task_name, process, log_file_path, log_file_handle)
+        self._register_runtime(task_id, task_name, process, log_file_path, log_file_handle, run_id)
         print(f"启动任务 '{task_name}' (PID: {process.pid})")
         await self._invoke_hook(self._on_started, task_id)
         return True
@@ -201,8 +208,12 @@ class ProcessService:
         except Exception as exc:
             print(f"发送任务暂停通知失败: {exc}")
 
-    async def _watch_process_exit(self, process: asyncio.subprocess.Process) -> None:
+    async def _watch_process_exit(self, process: asyncio.subprocess.Process, run_id: str) -> None:
         await process.wait()
+        if process.returncode is not None and process.returncode < 0:
+            finish_run(run_id, "interrupted", "worker_interrupted")
+        else:
+            finish_run(run_id, "failed", "worker_missing_completion")
         task_id = self._find_task_id_by_process(process)
         if task_id is None:
             return

@@ -1,5 +1,26 @@
 const zhCNExtra = {
   tasks: {
+    runs: {
+      "title": "运行与费用",
+      "criteria": "需求生成与编辑实扣",
+      "empty": "尚无运行记录。",
+      "actual": "实扣",
+      "estimate": "同规模估算",
+      "samples": "基于 {count} 个有效样本，使用费率版本 {price}。",
+      "refresh": "刷新",
+      "balanceHelp": "补充余额后可手动启动，或在下一次定时运行中继续。",
+      "states": {
+        "queued": "排队中",
+        "running": "运行中",
+        "completed": "已完成",
+        "paused_balance": "余额不足已暂停",
+        "paused_configuration": "模型配置待处理",
+        "pending_reconciliation": "用量待核对",
+        "analysis_failed": "分析未完成",
+        "failed": "采集失败",
+        "interrupted": "已中断"
+      }
+    },
     title: '任务管理',
     toasts: {
       created: '任务创建成功',
@@ -59,6 +80,24 @@ const zhCNExtra = {
       analyzeImagesHint: '关闭后只分析商品文字描述和卖家资质，适合纯文本模型或节省 token。',
       keywordRules: '关键词规则',
       keywordRulesHint: '单组 OR 逻辑：命中任一关键词即推荐。每行一个关键词，或使用逗号分隔；纯英数字关键词按完整词匹配。',
+      visual: {
+        title: '图片相关性',
+        enable: '启用图片筛选',
+        choose: '添加参考图',
+        dropHint: '也可以把一张或多张图片拖到这里。',
+        hint: '最多 {limit} 张 JPEG、PNG 或 WebP，每张不超过 5 MB。',
+        tooManyFiles: '参考图总数最多 {limit} 张，请减少这次添加的图片。',
+        preview: '参考图 {index}',
+        previewFailed: '预览不可用',
+        remove: '移除',
+        removeNamed: '移除参考图 {index}',
+        threshold: '相似度阈值（0–1）',
+        uploading: '正在上传参考图…',
+        invalidFile: '请选择不超过 5 MB 的 JPEG、PNG 或 WebP 图片。',
+        uploadFailed: '上传失败，请重新选择图片重试。',
+        referenceRequired: '请至少添加一张参考图。',
+        invalidThreshold: '请输入 0 到 1 之间的阈值。',
+      },
       keywordRulesPlaceholder: '示例：a7m4\n验货宝\n全画幅',
       priceRange: '价格范围',
       minPrice: '最低价',

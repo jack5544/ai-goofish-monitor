@@ -74,8 +74,8 @@ def test_verified_users_isolate_tasks_results_and_other_routes(console_clients):
     assert owner_a != owner_b
     assert a.get("/auth/session").json()["user_id"] == owner_a
     assert a.post("/api/tasks/generate", json=task_payload()).status_code == 403
-    assert a.post("/api/tasks/generate", headers=headers_a, json={**task_payload(), "decision_mode": "ai",
-                  "description": "camera"}).status_code == 409
+    assert a.post("/api/tasks/", headers=headers_a, json={**task_payload(), "decision_mode": "ai",
+                  "description": "camera"}).status_code == 422
     assert a.get("/api/settings/ai").status_code == 403
     assert a.get("/static/current.png").status_code == 403
     assert a.get("/api/tasks/visual-references/irrelevant").status_code == 404
@@ -238,3 +238,87 @@ def test_provider_prices_are_admin_only_and_match_saved_supplier(console_clients
     assert admin.get(settings).json()["pricing"] is None
     assert admin.put(settings, headers=headers, json=payload).status_code == 409
     assert admin.get(settings).json()["pricing"] is None
+
+
+def test_paid_generation_and_criteria_edit_use_owned_persistent_receipts(console_clients, monkeypatch):
+    import json
+    import time
+    from pathlib import Path
+
+    import httpx
+    from openai import AsyncOpenAI
+
+    from src.infrastructure.external.ai_client import AIClient
+    from src.services.ai_pricing_service import AIPricingService
+    from src.services.task_generation_service import TaskGenerationService
+
+    a, b, _, deliveries = console_clients
+    owner, headers = signup(a, deliveries, "paid-a@example.invalid")
+    signup(b, deliveries, "paid-b@example.invalid")
+    base = "https://fixture.example.invalid/v1"
+    model = "metered"
+    monkeypatch.setenv("OPENAI_BASE_URL", base)
+    monkeypatch.setenv("OPENAI_MODEL_NAME", model)
+    AIPricingService().save(base, model, "administrator", input_rate="10", output_rate="20", input_token_bound=10_000)
+    prompts = Path("prompts")
+    prompts.mkdir()
+    (prompts / "macbook_criteria.txt").write_text("Standard fixture example.", encoding="utf-8")
+    calls = []
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, headers={"x-request-id": f"req-{len(calls)}"}, json={
+            "id": f"answer-{len(calls)}", "object": "chat.completion", "created": 1, "model": model,
+            "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": f"Only accept fixture {len(calls)}."},
+                         "finish_reason": "stop"}],
+        })
+
+    def init_transport(client):
+        return AsyncOpenAI(api_key="fixture", base_url=base, max_retries=0, http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(respond),
+        ))
+
+    monkeypatch.setattr(AIClient, "_initialize_client", init_transport)
+    monkeypatch.setattr(AIClient, "_load_settings", lambda client: setattr(
+        client, "settings", type("FixtureSettings", (), {
+            "model_name": model, "enable_response_format": False, "enable_thinking": False,
+        })(),
+    ))
+    generated = a.post("/api/tasks/generate", headers=headers, json={
+        **task_payload(), "decision_mode": "ai", "description": "Find my fixture camera.", "owner_id": "administrator",
+    })
+    assert generated.status_code == 202, generated.text
+    job_id = generated.json()["job"]["job_id"]
+    url = "/api/tasks/generate-jobs/" + job_id
+    assert b.get(url).status_code == 404
+    for _ in range(100):
+        job = a.get(url).json()["job"]
+        if job["status"] in ("failed", "completed"):
+            break
+        time.sleep(.025)
+    assert job["status"] == "completed", job
+    task = job["task"]
+    assert task["owner_id"] == owner
+    assert (prompts / "users" / owner) == Path(task["ai_prompt_criteria_file"]).parent
+    assert Path(task["ai_prompt_criteria_file"]).read_text(encoding="utf-8") == "Only accept fixture 1."
+    import asyncio
+    restored = asyncio.run(TaskGenerationService().get_job(job_id, owner_id=owner))
+    assert restored.status == "completed" and restored.task.id == task["id"]
+
+    task_url = f"/api/tasks/{task['id']}"
+    edited = a.patch(task_url, headers=headers, json={"description": "Require a different fixture model."})
+    assert edited.status_code == 200, edited.text
+    repeat = a.patch(task_url, headers=headers, json={"description": "Require a different fixture model."})
+    assert repeat.status_code == 200, repeat.text
+    assert len(calls) == 2
+    assert Path(edited.json()["task"]["ai_prompt_criteria_file"]).read_text(encoding="utf-8") == "Only accept fixture 2."
+    assert b.get(task_url + "/runs").status_code == 404
+    assert a.get(task_url + "/runs").json() == {"runs": [], "criteria_charged": "0.0045"}
+    assert a.get("/api/wallet").json()["available"] == "2.9955"
+    assert b.get("/api/wallet").json()["available"] == "3.00"
+    with sqlite_connection() as conn:
+        rows = conn.execute("SELECT purpose, job_id, owner_id, task_id FROM ai_operations ORDER BY rowid").fetchall()
+    assert [tuple(row) for row in rows] == [
+        ("criteria_generation", job_id, owner, task["id"]), ("criteria_edit", None, owner, task["id"]),
+    ]

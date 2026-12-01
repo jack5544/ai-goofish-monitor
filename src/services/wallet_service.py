@@ -50,10 +50,30 @@ def _wallet(conn, user_id):
     return row
 
 
+def _held(conn, user_id):
+    row = conn.execute(
+        """SELECT COALESCE(SUM(s.held), 0),
+                  COALESCE(SUM(CASE WHEN s.state = 'pending' OR (s.state = 'sending' AND EXISTS (
+                      SELECT 1 FROM ai_attempts a WHERE a.operation_id = s.operation_id
+                      AND a.state = 'unknown')) THEN s.held ELSE 0 END), 0)
+           FROM ai_settlements s WHERE s.owner_id = ?""",
+        (user_id,),
+    ).fetchone()
+    return row[0], row[1]
+
+
+def _touch_wallet(conn, user_id):
+    conn.execute(
+        """INSERT INTO wallets(user_id, balance, version) VALUES (?, 0, 1)
+           ON CONFLICT(user_id) DO UPDATE SET version = version + 1""",
+        (user_id,),
+    )
+
+
 def _post(conn, entry_id, user_id, kind, amount, actor, *, receipt=None, reason=None, reversed_entry_id=None):
     wallet = _wallet(conn, user_id)
     balance = wallet["balance"] + amount
-    if balance < 0:
+    if balance < _held(conn, user_id)[0]:
         raise WalletError("insufficient_balance", "当前余额不足以冲正，请人工核对。")
     conn.execute(
         """INSERT INTO wallets(user_id, balance, version) VALUES (?, ?, 1)
@@ -122,7 +142,9 @@ class WalletService:
                    ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
                 (user_id, limit, offset),
             ).fetchall()
+            held, pending = _held(conn, user_id)
             return dict(
+                held=format_rmb(held), pending=format_rmb(pending), available=format_rmb(wallet["balance"] - held),
                 balance=format_rmb(wallet["balance"]), version=wallet["version"],
                 registration_gift=("not_applicable" if grant is None else "granted" if grant["amount"] else "exhausted"),
                 entries=[_entry(entry, admin=admin) for entry in entries],
@@ -153,7 +175,7 @@ class WalletService:
                     raise WalletError("invalid_funding", "请填写对应的收款凭据或发放原因。", 422)
                 delta = parse_funding_amount(amount or "")
             self._check_duplicate(conn, receipt, reversed_entry_id)
-            if wallet["balance"] + delta < 0:
+            if wallet["balance"] + delta < _held(conn, user_id)[0]:
                 raise WalletError("insufficient_balance", "当前余额不足以冲正，请人工核对。")
             preview_id = uuid4().hex
             expires = int(self.clock()) + PREVIEW_TTL

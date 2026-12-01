@@ -147,11 +147,11 @@ def _load_filtered_records_from_conn(
     return records
 
 
-async def save_result_record(record: dict, keyword: str) -> bool:
-    return await asyncio.to_thread(_save_result_record_sync, record, keyword)
+async def save_result_record(record: dict, keyword: str, *, replace_decision=False) -> bool:
+    return await asyncio.to_thread(_save_result_record_sync, record, keyword, replace_decision=replace_decision)
 
 
-def _save_result_record_sync(record: dict, keyword: str) -> bool:
+def _save_result_record_sync(record: dict, keyword: str, *, replace_decision=False) -> bool:
     bootstrap_sqlite_storage()
     item = record.get("商品信息", {}) or {}
     analysis = record.get("ai_analysis", {}) or {}
@@ -170,6 +170,14 @@ def _save_result_record_sync(record: dict, keyword: str) -> bool:
     except (TypeError, ValueError):
         keyword_hit_count = 0
 
+    upsert = """
+        ON CONFLICT(result_filename, link_unique_key) DO UPDATE SET
+            crawl_time = excluded.crawl_time, publish_time = excluded.publish_time,
+            price = excluded.price, price_display = excluded.price_display,
+            title = excluded.title, link = excluded.link, seller_nickname = excluded.seller_nickname,
+            is_recommended = excluded.is_recommended, analysis_source = excluded.analysis_source,
+            keyword_hit_count = excluded.keyword_hit_count, raw_json = excluded.raw_json
+    """ if user_task and replace_decision else ""
     with sqlite_connection() as conn:
         cursor = conn.execute(
             """
@@ -178,7 +186,7 @@ def _save_result_record_sync(record: dict, keyword: str) -> bool:
                 price_display, item_id, title, link, link_unique_key, seller_nickname,
                 is_recommended, analysis_source, keyword_hit_count, raw_json
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+            """ + upsert,
             (
                 build_result_filename(keyword),
                 record.get("搜索关键字", keyword),

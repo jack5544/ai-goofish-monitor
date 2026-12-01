@@ -296,6 +296,7 @@ class AIPricingRequest(BaseModel):
     output_rate: str = Field(max_length=16)
     cached_rate: str | None = Field(default=None, max_length=16)
     image_rate: str | None = Field(default=None, max_length=16)
+    input_token_bound: int | None = Field(default=None, gt=0, le=10**12, strict=True)
 
 
 def _pricing_response(card):

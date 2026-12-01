@@ -7,6 +7,8 @@ import { useAuth } from '@/composables/useAuth'
 import type { Task, TaskUpdate } from '@/types/task.d.ts'
 import { parseTaskFormDefaults } from '@/lib/taskFormQuery'
 import TaskCreateDialog from '@/components/tasks/TaskCreateDialog.vue'
+import TaskRunHistory from '@/components/tasks/TaskRunHistory.vue'
+import { getTaskRuns, type TaskRunSummary } from '@/api/tasks'
 import TasksTable from '@/components/tasks/TasksTable.vue'
 import TaskForm from '@/components/tasks/TaskForm.vue'
 import { listAccounts, type AccountItem } from '@/api/accounts'
@@ -40,6 +42,7 @@ const route = useRoute()
 const isEditDialogOpen = ref(false)
 const isCriteriaDialogOpen = ref(false)
 const isEditSubmitting = ref(false)
+const isUploadingReference = ref(false)
 const selectedTask = ref<Task | null>(null)
 const criteriaTask = ref<Task | null>(null)
 const criteriaDescription = ref('')
@@ -47,6 +50,30 @@ const isCriteriaSubmitting = ref(false)
 const isDeleteDialogOpen = ref(false)
 const taskToDeleteId = ref<number | null>(null)
 const accountOptions = ref<AccountItem[]>([])
+const runsTask = ref<Task>()
+const runSummary = ref<TaskRunSummary>()
+const showRuns = ref(false)
+const runsLoading = ref(false)
+const runsError = ref('')
+let runsRequest = 0
+
+async function loadRuns(task: Task) {
+  const request = ++runsRequest
+  if (runsTask.value?.id !== task.id) runSummary.value = undefined
+  runsTask.value = task
+  showRuns.value = true
+  runsLoading.value = true
+  runsError.value = ''
+  try {
+    const result = await getTaskRuns(task.id)
+    if (request === runsRequest) runSummary.value = result
+  } catch (cause) {
+    if (request === runsRequest) runsError.value = (cause as Error).message
+  } finally {
+    if (request === runsRequest) runsLoading.value = false
+  }
+}
+
 
 const taskToDelete = computed(() => {
   if (taskToDeleteId.value === null) return null
@@ -225,9 +252,10 @@ onMounted(fetchAccountOptions)
           :account-options="accountOptions"
           :default-values="editDefaults"
           @submit="(data) => handleUpdateTask(data as TaskUpdate)"
+          @uploading="isUploadingReference = $event"
         />
         <DialogFooter>
-          <Button type="submit" form="task-form" :disabled="isEditSubmitting">
+          <Button type="submit" form="task-form" :disabled="isEditSubmitting || isUploadingReference">
             {{ isEditSubmitting ? t('common.saving') : t('tasks.editDialog.save') }}
           </Button>
         </DialogFooter>
@@ -277,7 +305,25 @@ onMounted(fetchAccountOptions)
       @stop-task="handleStopTask"
       @refresh-criteria="handleOpenCriteriaDialog"
       @toggle-enabled="handleToggleEnabled"
+      @show-runs="loadRuns"
     />
+
+    <Dialog v-model:open="showRuns">
+      <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-[600px]">
+        <DialogHeader>
+          <DialogTitle>{{ t('tasks.runs.title') }}</DialogTitle>
+          <DialogDescription>{{ runsTask?.task_name }}</DialogDescription>
+        </DialogHeader>
+        <p v-if="runsLoading" role="status">{{ t('wallet.loading') }}</p>
+        <p v-if="runsError" role="alert" class="text-destructive">{{ runsError }}</p>
+        <TaskRunHistory v-if="runSummary" :summary="runSummary" />
+        <DialogFooter>
+          <Button v-if="runsTask" variant="outline" :disabled="runsLoading" @click="loadRuns(runsTask)">
+            {{ t('tasks.runs.refresh') }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog v-model:open="isDeleteDialogOpen">
       <DialogContent class="sm:max-w-[420px]">

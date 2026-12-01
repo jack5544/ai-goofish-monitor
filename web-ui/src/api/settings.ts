@@ -182,6 +182,7 @@ export interface AiRates {
   output_rate: string
   cached_rate: string | null
   image_rate: string | null
+  input_token_bound: number | null
 }
 
 interface AiPricingResponse {

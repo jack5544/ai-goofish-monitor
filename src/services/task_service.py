@@ -31,12 +31,14 @@ class TaskService:
         task = await self.repository.find_by_id(task_id)
         return task if task and (self.owner_id is None or task.owner_id == self.owner_id) else None
 
-    async def create_task(self, task_create: TaskCreate) -> Task:
+    async def create_task(self, task_create: TaskCreate, *, generation_job_id: str | None = None) -> Task:
         """创建新任务"""
         task = Task(
             **task_create.model_dump(), is_running=False,
             owner_id=self.owner_id or "administrator",
         )
+        if generation_job_id:
+            return await self.repository.save_generated(task, generation_job_id)
         return await self.repository.save(task)
 
     async def update_task(self, task_id: int, task_update: TaskUpdate) -> Task:

@@ -15,6 +15,7 @@ import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
 import { 
   Play, 
+  History,
   Square, 
   Pencil, 
   Trash2, 
@@ -89,6 +90,7 @@ const emit = defineEmits<{
   (e: 'run-task', taskId: number): void
   (e: 'stop-task', taskId: number): void
   (e: 'edit-task', task: Task): void
+  (e: 'show-runs', task: Task): void
   (e: 'refresh-criteria', task: Task): void
   (e: 'toggle-enabled', task: Task, enabled: boolean): void
 }>()
@@ -260,6 +262,10 @@ const emit = defineEmits<{
               <Square v-if="!isStopping(task.id)" class="mr-1 h-3.5 w-3.5 fill-current" />
               <RefreshCcw v-else class="mr-1 h-3.5 w-3.5 animate-spin" />
               {{ isStopping(task.id) ? t('tasks.table.stopping') : t('tasks.table.stop') }}
+            </Button>
+            <Button size="icon" variant="outline" class="size-10"
+              :aria-label="t('tasks.runs.title') + ' ' + task.task_name" @click="emit('show-runs', task)">
+              <History class="h-4 w-4" />
             </Button>
             <Button
               size="icon"
@@ -490,6 +496,11 @@ const emit = defineEmits<{
                 </Button>
 
                 <div class="flex items-center gap-0.5 ml-1">
+                  <Button size="icon" variant="ghost" class="size-8"
+                    :aria-label="t('tasks.runs.title') + ' ' + task.task_name" :title="t('tasks.runs.title')"
+                    @click="emit('show-runs', task)">
+                    <History class="h-4 w-4" />
+                  </Button>
                   <Button 
                     size="icon" 
                     variant="ghost" 

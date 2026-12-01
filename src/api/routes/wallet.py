@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.api.dependencies import administrator_session, console_session
+from src.services.task_run_service import recover_expired_runs
 from src.services.wallet_service import WalletError, WalletService
 from src.services.web_session_service import WebSessionRecord
 
@@ -38,8 +39,10 @@ def wallet_http_error(exc: WalletError):
 @router.get("/wallet")
 def own_wallet(session: Member, service: Service, limit: Limit = 50, offset: Offset = 0):
     if session.is_admin:
-        return {"balance": "0.00", "version": 0, "registration_gift": "not_applicable", "entries": []}
+        return {"balance": "0.00", "available": "0.00", "held": "0.00", "pending": "0.00",
+                "version": 0, "registration_gift": "not_applicable", "entries": []}
     try:
+        recover_expired_runs()
         return service.snapshot(session.user_id, limit=limit, offset=offset)
     except WalletError as exc:
         raise wallet_http_error(exc) from exc

@@ -5,7 +5,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from typing import List
 import os
-import aiofiles
 from src.api.dependencies import (
     get_process_service,
     get_scheduler_service,
@@ -28,11 +27,18 @@ from src.services.scheduler_service import SchedulerService
 from src.services.task_generation_service import TaskGenerationService
 from src.services.task_generation_runner import (
     build_task_create,
+    owned_criteria_filename,
+    save_generated_criteria,
     run_ai_generation_job,
 )
 from src.services.task_payloads import serialize_task, serialize_tasks
 from src.domain.models.task import TaskCreate, TaskUpdate, TaskGenerateRequest
 from src.prompt_utils import generate_criteria
+from src.api.routes.wallet import wallet_http_error
+from src.infrastructure.config.env_manager import env_manager
+from src.services.task_run_service import recover_expired_runs, task_costs
+from src.services.ai_billing_service import operation_key
+from src.services.wallet_service import WalletError
 from src.services.ai_usage_service import usage_operation
 from src.utils import resolve_task_log_path
 from src.services.account_strategy_service import normalize_account_strategy
@@ -47,13 +53,11 @@ def _reference_store_for(store, session):
     return store if session.is_admin else VisualReferenceStore(store.directory / "users" / session.user_id)
 
 
-def _validate_user_task(service, payload, *, decision_mode=None):
+def _validate_user_task(service, payload):
     if (getattr(payload, "keyword", None) or "").strip().lower().startswith(TENANT_RESULT_PREFIX):
         raise HTTPException(status_code=422, detail={"code": "invalid_keyword"})
     if service.owner_id in (None, ADMIN_USER_ID):
         return
-    if (decision_mode or payload.decision_mode) == "ai" or payload.visual_filter_enabled:
-        raise HTTPException(status_code=409, detail={"code": "billing_not_enabled"})
     if payload.account_state_file or payload.account_strategy == "fixed":
         raise HTTPException(status_code=403, detail={"code": "administrator_required"})
     if isinstance(payload, TaskUpdate):
@@ -162,6 +166,18 @@ async def get_task(
     if not task:
         raise HTTPException(status_code=404, detail="任务未找到")
     return serialize_task(task, scheduler_service)
+@router.get("/{task_id}/runs")
+async def get_task_runs(task_id: int, service: TaskService = Depends(get_scoped_task_service)):
+    task = await service.get_task(task_id)
+    if task is None:
+        raise HTTPException(404, detail="任务未找到")
+    return await run_in_threadpool(
+        task_costs, task.owner_id, task_id,
+        base_url=env_manager.get_value("OPENAI_BASE_URL", ""),
+        model=env_manager.get_value("OPENAI_MODEL_NAME", ""),
+    )
+
+
 @router.post("/", response_model=dict)
 async def create_task(
     task_create: TaskCreate,
@@ -173,6 +189,8 @@ async def create_task(
 ):
     """创建新任务"""
     _validate_user_task(service, task_create)
+    if service.owner_id not in (None, ADMIN_USER_ID) and task_create.decision_mode == "ai":
+        raise HTTPException(422, detail={"code": "criteria_generation_required", "message": "请通过需求生成入口创建 AI 任务。"})
     _validate_reference_settings(request, task_create, store, sessions)
     task = await service.create_task(task_create)
     await _reload_scheduler_if_needed(service, scheduler_service)
@@ -188,14 +206,16 @@ async def generate_task(
     sessions=Depends(get_web_session_service),
 ):
     """创建任务。AI模式会生成分析标准，关键词模式直接保存规则。"""
-    _validate_user_task(service, req, decision_mode=req.decision_mode or "ai")
+    _validate_user_task(service, req)
     _validate_reference_settings(request, req, store, sessions)
     print(f"收到任务生成请求: {req.task_name}，模式: {req.decision_mode}")
 
     try:
         mode = req.decision_mode or "ai"
         if mode == "ai":
-            job = await generation_service.create_job(req.task_name)
+            job = await generation_service.create_job(
+                req.task_name, owner_id=service.owner_id or ADMIN_USER_ID, request=req,
+            )
             generation_service.track(
                 run_ai_generation_job(
                     job_id=job.job_id,
@@ -232,9 +252,7 @@ async def get_task_generation_job(
     service: TaskService = Depends(get_scoped_task_service),
 ):
     """获取任务生成作业状态"""
-    if service.owner_id not in (None, ADMIN_USER_ID):
-        raise HTTPException(status_code=404, detail="任务生成作业未找到")
-    job = await generation_service.get_job(job_id)
+    job = await generation_service.get_job(job_id, owner_id=service.owner_id or ADMIN_USER_ID)
     if not job:
         raise HTTPException(status_code=404, detail="任务生成作业未找到")
     return {"job": job.model_dump(mode="json")}
@@ -257,7 +275,7 @@ async def update_task(
 
         current_mode = getattr(existing_task, "decision_mode", "ai") or "ai"
         target_mode = task_update.decision_mode or current_mode
-        _validate_user_task(service, task_update, decision_mode=target_mode)
+        _validate_user_task(service, task_update)
         _validate_reference_settings(request, task_update, store, sessions)
         description_changed = (
             task_update.description is not None
@@ -287,32 +305,42 @@ async def update_task(
                     c for c in existing_task.keyword.lower().replace(' ', '_')
                     if c.isalnum() or c in "_-"
                 ).rstrip()
-                output_filename = f"prompts/{safe_keyword}_criteria.txt"
+                paid = existing_task.owner_id != ADMIN_USER_ID
+                key = operation_key("criteria_edit", task_id, current_mode, existing_task.description,
+                                    existing_task.ai_prompt_criteria_file, description_for_ai)
+                output_filename = (
+                    owned_criteria_filename(existing_task.owner_id, key) if paid
+                    else f"prompts/{safe_keyword}_criteria.txt"
+                )
                 print(f"目标文件路径: {output_filename}")
                 print("开始调用 AI 生成新的分析标准...")
                 with usage_operation(
-                    "criteria_edit", owner_id=existing_task.owner_id, task_id=task_id,
+                    "criteria_edit", owner_id=existing_task.owner_id, task_id=task_id, operation_key=key,
                 ) as journal:
-                    generated_criteria = await generate_criteria(
-                        user_description=description_for_ai,
-                        reference_file_path="prompts/macbook_criteria.txt"
-                    )
-                    if generated_criteria:
-                        journal.accept()
+                    generated_criteria = journal.replay()
+                    if generated_criteria is None:
+                        generated_criteria = await generate_criteria(
+                            user_description=description_for_ai,
+                            reference_file_path="prompts/macbook_criteria.txt"
+                        )
+                        if generated_criteria and generated_criteria.strip():
+                            journal.accept(generated_criteria)
                 if not generated_criteria or len(generated_criteria.strip()) == 0:
                     print("AI 返回的内容为空")
                     raise HTTPException(status_code=500, detail="AI 未能生成分析标准，返回内容为空。")
                 print(f"保存新的分析标准到: {output_filename}")
-                os.makedirs("prompts", exist_ok=True)
-                async with aiofiles.open(output_filename, 'w', encoding='utf-8') as f:
-                    await f.write(generated_criteria)
+                await save_generated_criteria(output_filename, generated_criteria)
+                if paid:
+                    task_update.ai_prompt_base_file = "prompts/base_prompt.txt"
                 print(f"新的分析标准已保存")
                 task_update.ai_prompt_criteria_file = output_filename
                 print(f"已更新 ai_prompt_criteria_file 字段为: {output_filename}")
             except HTTPException:
                 raise
+            except WalletError as exc:
+                raise wallet_http_error(exc) from exc
             except Exception as e:
-                error_msg = f"重新生成 criteria 文件时出错: {str(e)}"
+                error_msg = "重新生成分析标准时出错。" if paid else f"重新生成 criteria 文件时出错: {str(e)}"
                 print(error_msg)
                 import traceback
                 print(traceback.format_exc())
@@ -376,7 +404,11 @@ async def start_task(
         raise HTTPException(status_code=404, detail="任务未找到")
     if not task.enabled:
         raise HTTPException(status_code=400, detail="任务已被禁用，无法启动")
-    if task.is_running:
+    if task.is_running and (
+        not isinstance(process_service, ProcessService)
+        or process_service.is_running(task_id)
+        or task_id in await run_in_threadpool(recover_expired_runs)
+    ):
         raise HTTPException(status_code=400, detail="任务已在运行中")
     success = await process_service.start_task(task_id, task.task_name)
     if not success:

@@ -61,4 +61,61 @@ AI_BILLING_SCHEMA = (
         finished_at TEXT,
         UNIQUE(operation_id, ordinal)
     )""",
+    """CREATE TABLE IF NOT EXISTS ai_price_bounds (
+        price_version_id INTEGER PRIMARY KEY REFERENCES ai_price_versions(id),
+        input_token_bound INTEGER NOT NULL CHECK (input_token_bound > 0)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS ai_price_bounds_no_update BEFORE UPDATE ON ai_price_bounds
+       BEGIN SELECT RAISE(ABORT, 'price bounds are immutable'); END""",
+    """CREATE TRIGGER IF NOT EXISTS ai_price_bounds_no_delete BEFORE DELETE ON ai_price_bounds
+       BEGIN SELECT RAISE(ABORT, 'price bounds are immutable'); END""",
+    """CREATE TABLE IF NOT EXISTS ai_settlements (
+        operation_id TEXT PRIMARY KEY REFERENCES ai_operations(id),
+        owner_id TEXT NOT NULL REFERENCES platform_users(id),
+        operation_key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('sending', 'receipt', 'settled', 'released', 'pending')),
+        held INTEGER NOT NULL CHECK (held >= 0),
+        reserved INTEGER NOT NULL CHECK (reserved >= held),
+        charged INTEGER NOT NULL DEFAULT 0 CHECK (charged >= 0 AND charged <= reserved),
+        result_json TEXT
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_settlements_live
+       ON ai_settlements(owner_id, operation_key) WHERE state != 'released'""",
+    """CREATE TABLE IF NOT EXISTS paid_generation_jobs (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL REFERENCES platform_users(id),
+        request_json TEXT NOT NULL,
+        job_json TEXT NOT NULL,
+        task_id INTEGER
+    )""",
+    """CREATE TABLE IF NOT EXISTS task_runs (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        task_id INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        error_code TEXT,
+        item_count INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        lease_until REAL NOT NULL
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS idx_task_runs_active ON task_runs(owner_id, task_id)
+       WHERE state IN ('queued', 'running')""",
+    """CREATE TABLE IF NOT EXISTS ai_attempt_risks (
+        attempt_id TEXT PRIMARY KEY REFERENCES ai_attempts(id),
+        risk_code TEXT NOT NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS idx_task_runs_owner ON task_runs(owner_id, task_id, started_at DESC)""",
+    """CREATE INDEX IF NOT EXISTS idx_ai_operations_task ON ai_operations(owner_id, task_id, run_id)""",
+    """CREATE TABLE IF NOT EXISTS analysis_jobs (
+        owner_id TEXT NOT NULL REFERENCES platform_users(id),
+        task_id INTEGER NOT NULL,
+        operation_key TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('queued','completed','failed')),
+        PRIMARY KEY(owner_id, operation_key)
+    )""",
+    """CREATE INDEX IF NOT EXISTS idx_analysis_jobs_task ON analysis_jobs(owner_id, task_id, fingerprint)""",
 )

@@ -83,7 +83,10 @@ const zhCN = {
     "title": "我的余额",
     "users": "用户与余额",
     "contact": "充值请联系管理员。",
-    "balance": "可用余额",
+    "balance": "账面余额",
+    "available": "可用余额",
+    "held": "预占",
+    "pending": "其中待核对",
     "source": "来源",
     "amount": "人民币金额",
     "balanceAfter": "入账后余额",
@@ -109,6 +112,7 @@ const zhCN = {
     "preview": "预览入账",
     "confirmed": "已入账，流水编号",
     "kinds": {
+      "ai_charge": "AI 消费",
       "registration_gift": "注册赠金",
       "recharge": "人工充值",
       "gift": "人工赠送",
@@ -286,6 +290,8 @@ const zhCN = {
   },
   settings: {
     pricing: {
+      inputBound: "已核对的输入 Token 上界",
+      inputBoundHint: "按供应商说明填写单次请求的安全上界，含图片折算 Token。留空时普通用户的收费调用暂停。",
       "title": "供应商费率",
       "hint": "先保存供应商地址和模型名称。图片已计入输入 token 时，请将独立图片费率留空。",
       "input_rate": "输入（元／百万 token）",

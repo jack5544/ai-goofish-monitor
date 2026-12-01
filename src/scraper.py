@@ -51,6 +51,9 @@ from src.rotation import RotationPool, load_state_files, parse_proxy_pool, Rotat
 from src.failure_guard import FailureGuard
 from src.services.account_strategy_service import resolve_account_runtime_plan
 from src.infrastructure.persistence.storage_names import build_result_filename, task_storage_key
+from src.services.ai_billing_service import operation_key
+from src.services.task_run_service import finish_run
+from src.services.result_storage_service import save_result_record
 from src.services.item_analysis_dispatcher import (
     ItemAnalysisDispatcher,
     ItemAnalysisJob,
@@ -65,7 +68,7 @@ from src.services.result_storage_service import (
 )
 from src.services.seller_profile_cache import SellerProfileCache
 from src.services.remote_visual_relevance import RemoteVisualProvider
-from src.services.visual_reference_store import get_visual_reference_store, InvalidReferenceImage
+from src.services.visual_reference_store import InvalidReferenceImage, VisualReferenceStore, get_visual_reference_store
 from src.services.web_session_service import ADMIN_USER_ID
 from src.services.search_pagination import (
     advance_search_page,
@@ -520,10 +523,12 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     storage_key = task_storage_key(keyword, task_config.get("owner_id"), task_config.get("id"))
     owner_id = task_config.get("owner_id") or ADMIN_USER_ID
     is_user_task = owner_id != ADMIN_USER_ID
-    billing_run_id = uuid4().hex
+    billing_run_id = task_config.get("billing_run_id") or uuid4().hex
     reference_paths = []
-    if task_config.get("visual_filter_enabled") and not is_user_task:
+    if task_config.get("visual_filter_enabled"):
         store = get_visual_reference_store()
+        if is_user_task:
+            store = VisualReferenceStore(store.directory / "users" / owner_id)
         for reference in task_config.get("visual_reference_images") or ():
             try:
                 reference_paths.append(str(store.path(reference)))
@@ -543,6 +548,17 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     if decision_mode not in {"ai", "keyword"}:
         decision_mode = "ai"
     keyword_rules = task_config.get("keyword_rules") or []
+    paid_task = is_user_task and (decision_mode == "ai" or task_config.get("visual_filter_enabled"))
+    demand_fingerprint = operation_key(
+        keyword, decision_mode, ai_prompt_text, analyze_images, keyword_rules,
+        task_config.get("visual_reference_images"), task_config.get("visual_similarity_threshold"),
+    ) if paid_task else None
+    analysis_issue = None
+
+    async def save_for_task(record, _):
+        if paid_task:
+            return await save_result_record(record, storage_key, replace_decision=True)
+        return await save_to_jsonl(record, storage_key)
     free_shipping = task_config.get("free_shipping", False)
     raw_new_publish = task_config.get("new_publish_option") or ""
     new_publish_option = raw_new_publish.strip()
@@ -556,7 +572,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     historical_snapshots = load_price_snapshots(storage_key)
     result_filename = build_result_filename(storage_key)
     processed_links = load_processed_link_keys(storage_key) if not is_user_task else set()
-    processed_ids = load_processed_item_ids(storage_key) if is_user_task else set()
+    processed_ids = load_processed_item_ids(storage_key) if is_user_task and not paid_task else set()
     if processed_links or processed_ids:
         print(f"LOG: 发现已存在结果集 {result_filename}，已加载 {len(processed_links)} 个历史商品用于去重。")
     else:
@@ -622,6 +638,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
         return picked or selected_proxy
 
     async def _run_scrape_attempt(state_file: str, proxy_server: Optional[str]) -> int:
+        nonlocal analysis_issue
         processed_item_count = 0
         stop_scraping = False
 
@@ -684,12 +701,17 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 ),
                 ai_analyzer=get_ai_analysis,
                 notifier=notify_for_task,
-                saver=lambda record, _: save_to_jsonl(record, storage_key),
+                saver=save_for_task,
                 visual_relevance_provider=(
                     RemoteVisualProvider(vision_client, MODEL_NAME)
                     if reference_paths and vision_client and MODEL_NAME else None
                 ),
             )
+
+            if paid_task:
+                processed_ids.update(analysis_dispatcher.resume(
+                    owner_id, task_config["id"], demand_fingerprint, billing_run_id,
+                ))
 
             # 增强反检测脚本（模拟真实移动设备）
             await context.add_init_script("""
@@ -1190,6 +1212,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         owner_id=owner_id,
                                         task_id=task_config.get("id"),
                                         run_id=billing_run_id,
+                                        demand_fingerprint=demand_fingerprint,
                                         visual_similarity_threshold=float(task_config.get("visual_similarity_threshold", 0.75)),
                                     )
                                 )
@@ -1264,6 +1287,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 if analysis_dispatcher is not None:
                     log_time("等待后台分析任务完成...")
                     await analysis_dispatcher.join()
+                    analysis_issue = analysis_dispatcher.error_code
                 log_time("任务执行完毕，浏览器将在5秒后自动关闭...")
                 await asyncio.sleep(5)
                 if debug_limit:
@@ -1316,6 +1340,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             except Exception as e:
                 print(f"发送任务暂停通知失败: {e}")
 
+        finish_run(task_config.get("billing_run_id"), "failed", "collection_paused")
         cleanup_task_images(storage_key if is_user_task else task_config.get("task_name", "default"))
         return 0
 
@@ -1378,11 +1403,21 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             if attempt < attempt_limit:
                 print("将尝试轮换账号/IP 后重试...")
 
+    known_run = task_config.get("billing_run_id")
     if last_error:
+        finish_run(known_run, "failed", "collection_failed", items=processed_item_count)
         await _record_task_failure(
             task_config, last_error, cookie_path=last_state_path,
             task_key=task_name_for_guard, notify_admin=not is_user_task,
         )
+
+    elif analysis_issue:
+        state = {
+            "insufficient_balance": "paused_balance",
+            "billing_configuration_required": "paused_configuration",
+            "ai_pending_reconciliation": "pending_reconciliation",
+        }.get(analysis_issue, "analysis_failed")
+        finish_run(known_run, state, analysis_issue, items=processed_item_count)
 
     # 清理任务图片目录
     cleanup_task_images(storage_key if is_user_task else task_config.get("task_name", "default"))

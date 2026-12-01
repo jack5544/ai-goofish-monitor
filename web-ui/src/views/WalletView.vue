@@ -29,7 +29,11 @@ onMounted(() => load())
       <p v-if="busy" role="status">{{ $t('wallet.loading') }}</p>
       <p v-if="error" role="alert" class="text-destructive">{{ error }} <Button variant="outline" @click="load()">{{ $t('wallet.retry') }}</Button></p>
       <template v-if="wallet">
-        <p class="font-semibold tabular-nums">{{ $t('wallet.balance') }} <span class="text-2xl">¥{{ wallet.balance }}</span></p>
+        <p class="font-semibold tabular-nums">{{ $t('wallet.available') }} <span class="text-2xl">¥{{ wallet.available }}</span></p>
+        <p class="text-sm text-muted-foreground tabular-nums">
+          {{ $t('wallet.balance') }} ¥{{ wallet.balance }} · {{ $t('wallet.held') }} ¥{{ wallet.held }}
+          <span>（{{ $t('wallet.pending') }} ¥{{ wallet.pending }}）</span>
+        </p>
         <p v-if="wallet.registration_gift === 'exhausted'" class="text-sm text-muted-foreground">{{ $t('wallet.exhausted') }}</p>
         <WalletLedger :entries="wallet.entries" />
         <div class="flex gap-2">

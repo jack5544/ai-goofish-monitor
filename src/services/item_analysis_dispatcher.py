@@ -5,13 +5,16 @@
 import asyncio
 import copy
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Optional
 
 from src.keyword_rule_engine import build_search_text, evaluate_keyword_rules
 from src.services.visual_relevance import (
     VisualJudgment, VisualRelevanceProvider, decide_remote_visual_relevance, decide_visual_relevance,
 )
+from src.services.ai_billing_service import operation_key
+from src.services.task_run_service import analysis_jobs, finish_analysis_job, store_analysis_job
+from src.services.wallet_service import WalletError
 from src.services.ai_usage_service import usage_operation
 from src.services.web_session_service import ADMIN_USER_ID
 
@@ -41,6 +44,7 @@ class ItemAnalysisJob:
     owner_id: str = ADMIN_USER_ID
     task_id: int | None = None
     run_id: str | None = None
+    demand_fingerprint: str | None = None
 
 
 class ItemAnalysisDispatcher:
@@ -68,8 +72,21 @@ class ItemAnalysisDispatcher:
         self._visual_relevance_provider = visual_relevance_provider
         self._tasks: set[asyncio.Task] = set()
         self.completed_count = 0
+        self.error_code = None
 
     def submit(self, job: ItemAnalysisJob) -> None:
+        key = self._paid_key(job)
+        if key and not store_analysis_job(key, job.demand_fingerprint, job):
+            return
+        self._enqueue(job)
+
+    def resume(self, owner_id, task_id, fingerprint, run_id):
+        seen, waiting = analysis_jobs(owner_id, task_id, fingerprint)
+        for payload in waiting:
+            self._enqueue(replace(ItemAnalysisJob(**payload), run_id=run_id))
+        return seen
+
+    def _enqueue(self, job):
         task = asyncio.create_task(self._process_with_limit(job))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -80,17 +97,52 @@ class ItemAnalysisDispatcher:
 
     async def _process_with_limit(self, job: ItemAnalysisJob) -> None:
         async with self._semaphore:
-            await self._process_job(job)
+            key = self._paid_key(job)
+            if key is None:
+                await self._process_job(job)
+                return
+            try:
+                projected = await self._process_job(job)
+            except WalletError as exc:
+                if exc.code == "ai_no_valid_result":
+                    finish_analysis_job(job.owner_id, key, "failed")
+                if self.error_code not in {"insufficient_balance", "billing_configuration_required"}:
+                    self.error_code = exc.code
+            except Exception as exc:
+                print(f"   [任务] 付费分析执行异常: {type(exc).__name__}")
+                self.error_code = self.error_code or "analysis_failed"
+            else:
+                if projected:
+                    finish_analysis_job(job.owner_id, key, "completed")
+                else:
+                    self.error_code = self.error_code or "result_projection_failed"
 
-    async def _process_job(self, job: ItemAnalysisJob) -> None:
+    def _check_admission_paused(self):
+        if self.error_code == "insufficient_balance":
+            raise WalletError("insufficient_balance", "可用余额不足，补充余额后可以继续。")
+        if self.error_code == "billing_configuration_required":
+            raise WalletError("billing_configuration_required", "AI 分析配置待管理员处理。")
+
+    @staticmethod
+    def _paid_key(job):
+        if job.owner_id == ADMIN_USER_ID or not job.demand_fingerprint:
+            return None
+        item_id = (job.final_record.get("商品信息") or {}).get("商品ID")
+        if not item_id:
+            raise WalletError("billing_operation_required", "商品缺少稳定标识。")
+        return operation_key(job.task_id, job.demand_fingerprint, str(item_id).strip())
+
+    async def _process_job(self, job: ItemAnalysisJob) -> bool:
         record = copy.deepcopy(job.final_record)
         item_data = record.get("商品信息", {}) or {}
         record["卖家信息"] = await self._load_seller_info(job)
         record["ai_analysis"] = await self._build_analysis_result(job, record)
         await self._apply_visual_relevance(job, record)
-        if await self._saver(record, job.keyword):
+        saved = await self._saver(record, job.keyword)
+        if saved:
             self.completed_count += 1
         await self._notify_if_recommended(item_data, record["ai_analysis"])
+        return saved
 
     async def _load_seller_info(self, job: ItemAnalysisJob) -> dict:
         seller_info = {}
@@ -107,7 +159,7 @@ class ItemAnalysisDispatcher:
     async def _build_analysis_result(self, job: ItemAnalysisJob, record: dict) -> dict:
         if job.decision_mode == "keyword":
             return self._build_keyword_result(job, record)
-        if self._skip_ai_analysis:
+        if self._skip_ai_analysis and job.owner_id == ADMIN_USER_ID:
             return self._build_skip_ai_result()
         return await self._run_ai_analysis(job, record)
 
@@ -116,7 +168,7 @@ class ItemAnalysisDispatcher:
             return
         analysis = record["ai_analysis"]
         text_matched = bool(analysis.get("is_recommended"))
-        if not job.visual_reference_images or self._visual_relevance_provider is None:
+        if job.owner_id == ADMIN_USER_ID and (not job.visual_reference_images or self._visual_relevance_provider is None):
             analysis["visual_relevance"] = decide_visual_relevance(
                 None,
                 threshold=job.visual_similarity_threshold,
@@ -132,29 +184,41 @@ class ItemAnalysisDispatcher:
         image_paths: list[str] = []
         try:
             item_data = record.get("商品信息", {}) or {}
-            image_urls = item_data.get("商品图片列表", []) or []
-            if not image_urls:
-                raise ValueError("candidate_image_missing")
-            image_paths = await self._image_downloader(
-                str(item_data.get("商品ID") or "unknown"),
-                image_urls[:1],
-                job.task_name,
-            )
-            if not image_paths:
-                raise ValueError("candidate_image_download_failed")
             item_id = item_data.get("商品ID")
             with usage_operation(
                 "visual_comparison", owner_id=job.owner_id, task_id=job.task_id, run_id=job.run_id,
-                item_id=str(item_id) if item_id is not None else None,
-            ):
-                score = await self._visual_relevance_provider.score(
-                    reference_image_paths=job.visual_reference_images, candidate_image_path=image_paths[0],
-                )
-            if isinstance(score, VisualJudgment):
-                visual = decide_remote_visual_relevance(score, text_matched=text_matched)
-            else:
-                visual = decide_visual_relevance(score, threshold=job.visual_similarity_threshold, text_matched=text_matched)
+                item_id=str(item_id) if item_id is not None else None, operation_key=self._paid_key(job),
+            ) as journal:
+                visual = journal.replay()
+                if visual is None:
+                    if journal.paid:
+                        self._check_admission_paused()
+                        if not job.visual_reference_images or self._visual_relevance_provider is None:
+                            raise WalletError("billing_configuration_required", "视觉分析缺少参考图片或供应商配置。")
+                    image_urls = item_data.get("商品图片列表", []) or []
+                    if not image_urls:
+                        if journal.paid:
+                            raise WalletError("ai_no_valid_result", "商品缺少可比对的图片。")
+                        raise ValueError("candidate_image_missing")
+                    image_paths = await self._image_downloader(str(item_id or "unknown"), image_urls[:1], job.task_name)
+                    if not image_paths:
+                        raise ValueError("candidate_image_download_failed")
+                    score = await self._visual_relevance_provider.score(
+                        reference_image_paths=job.visual_reference_images, candidate_image_path=image_paths[0],
+                    )
+                    if isinstance(score, VisualJudgment):
+                        visual = decide_remote_visual_relevance(score, text_matched=text_matched)
+                    else:
+                        visual = decide_visual_relevance(
+                            score, threshold=job.visual_similarity_threshold, text_matched=text_matched,
+                        )
+                    if journal.paid:
+                        journal.accept(visual)
+        except WalletError:
+            raise
         except Exception as exc:
+            if job.owner_id != ADMIN_USER_ID:
+                raise WalletError("analysis_failed", "图片比对未完成，可以在之后的运行中恢复。") from exc
             visual = decide_visual_relevance(
                 None,
                 threshold=job.visual_similarity_threshold,
@@ -196,18 +260,26 @@ class ItemAnalysisDispatcher:
     async def _run_ai_analysis(self, job: ItemAnalysisJob, record: dict) -> dict:
         image_paths: list[str] = []
         try:
-            image_paths = await self._download_images(job, record)
-            if not job.prompt_text:
-                return self._build_ai_error_result("任务未配置AI prompt，跳过分析。")
             item_id = (record.get("商品信息") or {}).get("商品ID")
             with usage_operation(
                 "item_analysis", owner_id=job.owner_id, task_id=job.task_id, run_id=job.run_id,
-                item_id=str(item_id) if item_id is not None else None,
+                item_id=str(item_id) if item_id is not None else None, operation_key=self._paid_key(job),
             ) as journal:
-                ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
-                if ai_result:
-                    journal.accept()
+                ai_result = journal.replay()
+                if ai_result is None:
+                    if journal.paid:
+                        self._check_admission_paused()
+                        if self._skip_ai_analysis or not job.prompt_text:
+                            raise WalletError("billing_configuration_required", "AI 分析未启用或缺少分析标准。")
+                    elif not job.prompt_text:
+                        return self._build_ai_error_result("任务未配置AI prompt，跳过分析。")
+                    image_paths = await self._download_images(job, record)
+                    ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
+                    if ai_result:
+                        journal.accept(ai_result)
             if not ai_result:
+                if job.owner_id != ADMIN_USER_ID:
+                    raise WalletError("billing_configuration_required", "AI 分析暂不可用。")
                 return self._build_ai_error_result(
                     "AI analysis returned None after retries.",
                     error="AI analysis returned None after retries.",
@@ -215,7 +287,11 @@ class ItemAnalysisDispatcher:
             ai_result.setdefault("analysis_source", "ai")
             ai_result.setdefault("keyword_hit_count", 0)
             return ai_result
+        except WalletError:
+            raise
         except Exception as exc:
+            if job.owner_id != ADMIN_USER_ID:
+                raise WalletError("analysis_failed", "商品分析未完成。") from exc
             return self._build_ai_error_result(
                 f"AI分析异常: {exc}",
                 error=str(exc),
