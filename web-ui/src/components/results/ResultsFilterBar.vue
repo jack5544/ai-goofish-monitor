@@ -24,6 +24,7 @@ interface Props {
   selectedFile: string | null
   aiRecommendedOnly: boolean
   keywordRecommendedOnly: boolean
+  exactTitleOnly: boolean
   includeHidden: boolean
   sortBy: 'crawl_time' | 'publish_time' | 'price' | 'keyword_hit_count'
   sortOrder: 'asc' | 'desc'
@@ -67,6 +68,7 @@ const emit = defineEmits<{
   (e: 'update:selectedFile', value: string): void
   (e: 'update:aiRecommendedOnly', value: boolean): void
   (e: 'update:keywordRecommendedOnly', value: boolean): void
+  (e: 'update:exactTitleOnly', value: boolean): void
   (e: 'update:includeHidden', value: boolean): void
   (e: 'update:sortBy', value: 'crawl_time' | 'publish_time' | 'price' | 'keyword_hit_count'): void
   (e: 'update:sortOrder', value: 'asc' | 'desc'): void
@@ -166,6 +168,15 @@ function handleToggleKeywordRecommended(value: boolean) {
             @update:modelValue="(value) => handleToggleKeywordRecommended(value === true)"
           />
           <Label for="keyword-recommended-only" class="cursor-pointer">{{ t('results.filters.keywordOnly') }}</Label>
+        </div>
+
+        <div class="flex items-center space-x-2">
+          <Checkbox
+            id="exact-title-only"
+            :model-value="props.exactTitleOnly"
+            @update:modelValue="(value) => emit('update:exactTitleOnly', value === true)"
+          />
+          <Label for="exact-title-only" class="cursor-pointer">{{ t('results.filters.exactTitleOnly') }}</Label>
         </div>
 
         <div class="flex items-center space-x-2">

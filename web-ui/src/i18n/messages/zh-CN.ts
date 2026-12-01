@@ -81,6 +81,9 @@ const zhCN = {
   },
   wallet: {
     "title": "我的余额",
+    registeredAt: "注册时间",
+    taskCount: "任务数",
+    userStates: { verified: "已验证" },
     "users": "用户与余额",
     "contact": "充值请联系管理员。",
     "balance": "账面余额",
@@ -111,6 +114,35 @@ const zhCN = {
     "confirm": "确认入账",
     "preview": "预览入账",
     "confirmed": "已入账，流水编号",
+    support: {
+      "title": "任务与用量诊断",
+      "criteriaJob": "未关联任务的需求生成",
+      "emptyTasks": "此用户暂无任务。",
+      "taskDetails": "查看 {name} 的运行与调用",
+      "calls": "按运行查询调用",
+      "allCalls": "所有调用",
+      "emptyCalls": "暂无调用记录。",
+      "supplier": "已知供应商成本",
+      "unknown": "{count} 次成本待核对",
+      "tokens": "输入 {input} · 输出 {output} Token",
+      "purposes": {
+        "criteria_generation": "生成需求",
+        "criteria_edit": "编辑需求",
+        "item_analysis": "商品分析",
+        "visual_comparison": "图片比对"
+      },
+      "states": {
+        "sending": "发送中",
+        "succeeded": "已完成",
+        "pending_reconciliation": "待核对",
+        "failed": "失败",
+        "reconciled": "已核对"
+      },
+      "resolutions": {
+        "platform_absorbed": "平台承担",
+        "confirmed_not_run": "供应商确认未执行"
+      }
+    },
     "kinds": {
       "ai_charge": "AI 消费",
       "registration_gift": "注册赠金",
@@ -193,6 +225,7 @@ const zhCN = {
   results: {
     title: '结果查看',
     filters: {
+      exactTitleOnly: "标题含完整搜索词",
       loadingTaskNames: '加载任务名称...',
       noResults: '暂无结果，请先运行任务',
       chooseResult: '请选择任务结果',

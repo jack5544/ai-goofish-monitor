@@ -110,6 +110,8 @@ def write_receipt(conn, operation_id, attempt_id, result):
 
 def finalize(conn, record):
     if record["state"] == "settled":
+        if record["result_json"] is None:
+            raise WalletError("ai_no_valid_result", "该次请求已核对，暂无可恢复的分析结果。")
         return json.loads(record["result_json"])
     if record["state"] != "receipt":
         raise pending_error()

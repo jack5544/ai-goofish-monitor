@@ -45,6 +45,7 @@ SCHEMA_STATEMENTS = (
         region TEXT,
         decision_mode TEXT NOT NULL,
         keyword_rules_json TEXT NOT NULL,
+        require_exact_title INTEGER NOT NULL DEFAULT 0,
         visual_filter_enabled INTEGER NOT NULL DEFAULT 0,
         visual_reference_images_json TEXT NOT NULL DEFAULT '[]',
         visual_similarity_threshold REAL NOT NULL DEFAULT 0.75,
@@ -289,6 +290,7 @@ def _migrate_tasks_visual_relevance(conn: sqlite3.Connection) -> None:
     """为已有任务表补充 S6a 本地视觉过滤配置。"""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
     additions = {
+        "require_exact_title": "INTEGER NOT NULL DEFAULT 0",
         "visual_filter_enabled": "INTEGER NOT NULL DEFAULT 0",
         "visual_reference_images_json": "TEXT NOT NULL DEFAULT '[]'",
         "visual_similarity_threshold": "REAL NOT NULL DEFAULT 0.75",

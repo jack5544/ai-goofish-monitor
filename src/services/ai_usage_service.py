@@ -226,7 +226,9 @@ class UsageOperation:
                 conn.execute("BEGIN IMMEDIATE")
             pending = has_unresolved_attempt(conn, self.id)
             if self.paid:
-                record = operation_record(conn, self.owner_id, self.operation_key)
+                if conn.execute("SELECT 1 FROM ai_reconciliations WHERE operation_id = ?", (self.id,)).fetchone():
+                    return
+                record = conn.execute("SELECT * FROM ai_settlements WHERE operation_id = ?", (self.id,)).fetchone()
                 pending = pending or record["state"] == "pending"
                 close_unaccepted(conn, record, pending=pending)
             state = "pending_reconciliation" if pending else "succeeded" if self.selected else "failed"

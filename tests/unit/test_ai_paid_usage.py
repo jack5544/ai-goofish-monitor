@@ -215,3 +215,78 @@ with usage_operation("item_analysis", owner_id=sys.argv[2], task_id=42, run_id=s
         "item_analysis", owner_id=owner, task_id=42, operation_key="crash",
     ) as operation:
         operation.replay()
+
+
+def test_late_receipt_cannot_release_new_reservation_after_review(account):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from src.services.admin_billing_service import resolve_pending
+    from src.services.task_run_service import finish_run, new_run, start_run
+
+    db, wallet, owner = account
+    AIPricingService().save(BASE, "fixture", "administrator", input_rate="10", output_rate="20", input_token_bound=1000)
+    old_run = new_run(owner, 21)
+    assert start_run(old_run, owner, 21)
+    first_sent = Event()
+    second_sent = Event()
+    finish_first = Event()
+    finish_second = Event()
+    calls = []
+
+    def hold(started, finished, **params):
+        calls.append(params)
+        started.set()
+        assert finished.wait(10)
+        return SimpleNamespace(usage={"prompt_tokens": 100, "completion_tokens": 25})
+
+    def execute(run, started, finished):
+        from functools import partial
+
+        with usage_operation("item_analysis", owner_id=owner, task_id=21, run_id=run, operation_key="same") as journal:
+            create_ai_response_sync(provider(partial(hold, started, finished)), "chat_completions", PARAMS)
+            journal.accept({"is_recommended": False})
+
+    with ThreadPoolExecutor(2) as pool:
+        original = pool.submit(execute, old_run, first_sent, finish_first)
+        try:
+            assert first_sent.wait(5)
+            finish_run(old_run, "interrupted", "fixture")
+            with sqlite_connection(db) as conn:
+                first = conn.execute("SELECT operation_id FROM ai_settlements").fetchone()[0]
+            resolve_pending(owner, first, "administrator", "confirmed_not_run", "provider-case-1")
+            new = new_run(owner, 21)
+            assert start_run(new, owner, 21)
+            retry = pool.submit(execute, new, second_sent, finish_second)
+            assert second_sent.wait(5)
+            finish_first.set()
+            with pytest.raises(WalletError):
+                original.result(timeout=5)
+            assert wallet.snapshot(owner)["held"] == "0.0165"
+            with sqlite_connection(db) as conn:
+                states = conn.execute(
+                    """SELECT ai_operations.state, ai_settlements.state FROM ai_operations
+                       JOIN ai_settlements ON ai_operations.id = ai_settlements.operation_id
+                       ORDER BY ai_operations.rowid"""
+                ).fetchall()
+                assert [tuple(row) for row in states] == [("reconciled", "released"), ("sending", "sending")]
+        finally:
+            finish_first.set()
+            finish_second.set()
+        retry.result(timeout=5)
+    assert len(calls) == 2 and wallet.snapshot(owner)["balance"] == "2.99775"
+
+
+def test_review_rejects_non_execution_when_provider_response_was_received(account):
+    from src.services.admin_billing_service import resolve_pending
+
+    _, wallet, owner = account
+    AIPricingService().save(BASE, "fixture", "administrator", input_rate="10", output_rate="20", input_token_bound=1000)
+    with usage_operation("criteria_edit", owner_id=owner, operation_key="received-without-usage") as journal:
+        create_ai_response_sync(provider(lambda **kwargs: SimpleNamespace(usage=None)), "chat_completions", PARAMS)
+    with pytest.raises(WalletError) as error:
+        resolve_pending(owner, journal.id, "administrator", "confirmed_not_run", "fixture-case")
+    assert error.value.code == "reconciliation_conflict"
+    assert wallet.snapshot(owner)["pending"] == "0.0165"
+    assert resolve_pending(owner, journal.id, "administrator", "platform_absorbed", "fixture-case")["operation_id"] == journal.id
+    assert wallet.snapshot(owner)["available"] == "3.00"

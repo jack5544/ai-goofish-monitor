@@ -81,6 +81,9 @@ const enUS = {
   },
   wallet: {
     "title": "My balance",
+    registeredAt: "Registered",
+    taskCount: "Tasks",
+    userStates: { verified: "Verified" },
     "users": "Users and balances",
     "contact": "Contact an administrator to add funds.",
     "balance": "Ledger balance",
@@ -111,6 +114,35 @@ const enUS = {
     "confirm": "Confirm funding",
     "preview": "Preview funding",
     "confirmed": "Posted. Transaction ID",
+    support: {
+      "title": "Task and usage diagnostics",
+      "criteriaJob": "Unlinked criteria generation",
+      "emptyTasks": "This user has no tasks.",
+      "taskDetails": "Runs and calls for {name}",
+      "calls": "Calls by run",
+      "allCalls": "All calls",
+      "emptyCalls": "No calls to show.",
+      "supplier": "Known provider cost",
+      "unknown": "{count} calls awaiting cost review",
+      "tokens": "Input {input} · output {output} tokens",
+      "purposes": {
+        "criteria_generation": "Generate criteria",
+        "criteria_edit": "Edit criteria",
+        "item_analysis": "Item analysis",
+        "visual_comparison": "Image comparison"
+      },
+      "states": {
+        "sending": "Sending",
+        "succeeded": "Completed",
+        "pending_reconciliation": "Pending review",
+        "failed": "Failed",
+        "reconciled": "Reconciled"
+      },
+      "resolutions": {
+        "platform_absorbed": "Covered by the platform",
+        "confirmed_not_run": "Provider confirmed no execution"
+      }
+    },
     "kinds": {
       "ai_charge": "AI charge",
       "registration_gift": "Registration gift",
@@ -193,6 +225,7 @@ const enUS = {
   results: {
     title: 'Results',
     filters: {
+      exactTitleOnly: "Title contains search phrase",
       loadingTaskNames: 'Loading task names...',
       noResults: 'No results yet. Run a task first.',
       chooseResult: 'Select a task result',

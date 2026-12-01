@@ -322,3 +322,86 @@ def test_paid_generation_and_criteria_edit_use_owned_persistent_receipts(console
     assert [tuple(row) for row in rows] == [
         ("criteria_generation", job_id, owner, task["id"]), ("criteria_edit", None, owner, task["id"]),
     ]
+
+
+def test_admin_user_support_keeps_scope_audit_and_pending_receipt(console_clients):
+    from types import SimpleNamespace
+
+    from src.services.ai_pricing_service import AIPricingService
+    from src.services.ai_request_compat import create_ai_response_sync
+    from src.services.ai_usage_service import usage_operation
+    from src.services.task_run_service import finish_run, new_run, start_run
+    from src.services.wallet_service import WalletError
+
+    a, b, admin, deliveries = console_clients
+    owner_a, csrf_a = signup(a, deliveries, "support-a@example.invalid")
+    owner_b, csrf_b = signup(b, deliveries, "support-b@example.invalid")
+    task_a = a.post("/api/tasks/generate", headers=csrf_a, json=task_payload()).json()["task"]
+    task_b = b.post("/api/tasks/generate", headers=csrf_b, json=task_payload()).json()["task"]
+    login = admin.post("/auth/status", json={"username": "admin", "password": "admin123"})
+    admin_csrf = {"X-CSRF-Token": login.json()["csrf_token"]}
+    base = "https://supplier.example.invalid/v1"
+    AIPricingService().save(base, "fixture", "administrator", input_rate="10", output_rate="20", input_token_bound=1000)
+    run = new_run(owner_a, task_a["id"])
+    assert start_run(run, owner_a, task_a["id"])
+
+    def response(**parameters):
+        return SimpleNamespace(
+            id="response-private-00001", _request_id="req-private-00001", model="fixture",
+            usage={"prompt_tokens": 100, "completion_tokens": 25},
+        )
+
+    client = SimpleNamespace(base_url=base, chat=SimpleNamespace(completions=SimpleNamespace(create=response)))
+    params = {"model": "fixture", "max_tokens": 50, "messages": [{"content": "private-prompt-fixture"}]}
+    with usage_operation("item_analysis", owner_id=owner_a, task_id=task_a["id"], run_id=run,
+                         item_id="1", operation_key="one") as operation:
+        create_ai_response_sync(client, "chat_completions", params)
+        operation.accept({"reason": "private-result-fixture", "is_recommended": False})
+
+    def lost(**parameters):
+        raise TimeoutError("Bearer private-secret-fixture")
+
+    client.chat.completions.create = lost
+    with pytest.raises(WalletError), usage_operation(
+        "item_analysis", owner_id=owner_a, task_id=task_a["id"], run_id=run, item_id="2", operation_key="two",
+    ):
+        create_ai_response_sync(client, "chat_completions", params)
+    finish_run(run, "pending_reconciliation", "ai_pending_reconciliation")
+
+    base_path = f"/api/admin/users/{owner_a}/support"
+    assert a.get(base_path).status_code == 403 and b.get(base_path).status_code == 403
+    summary = admin.get(base_path).json()
+    users = {row["id"]: row for row in admin.get("/api/admin/users").json()["users"]}
+    assert users[owner_a]["task_count"] == users[owner_b]["task_count"] == 1
+    assert users[owner_a]["verified_at"] and users[owner_a]["state"] == "verified"
+    assert users[owner_a]["available"] == "2.98125"
+    assert [item["id"] for item in summary["tasks"]] == [task_a["id"]]
+    assert summary["wallet"]["available"] == "2.98125"
+    assert admin.get(f"/api/admin/users/{owner_a}/wallet").status_code == 200
+    assert admin.get(base_path + f"/tasks/{task_b['id']}").status_code == 404
+    detail_path = base_path + f"/tasks/{task_a['id']}"
+    detail_response = admin.get(detail_path, params={"run_id": run})
+    assert detail_response.status_code == 200
+    for secret in ("private-prompt-fixture", "private-result-fixture", "private-secret-fixture", "req-private-00001"):
+        assert secret not in detail_response.text
+    detail = detail_response.json()
+    assert detail["summary"]["runs"][0]["id"] == run
+    expenses = detail["operations"]
+    assert [(item["state"], item["charged"], item["supplier_known"]) for item in expenses] == [
+        ("pending_reconciliation", "0.00", "0.00"), ("succeeded", "0.00225", "0.0015"),
+    ]
+    assert expenses[0]["unknown_attempts"] == 1 and expenses[1]["attempts"][0]["request_ref"] == "…00001"
+    op_url = base_path + f"/operations/{expenses[0]['id']}/reconcile"
+    payload = {"resolution": "platform_absorbed", "evidence_ref": "provider-case-123"}
+    assert a.post(op_url, headers=csrf_a, json=payload).status_code == 403
+    assert admin.post(op_url, json=payload).status_code == 403
+    confirmed = admin.post(op_url, headers=admin_csrf, json=payload)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == admin.post(op_url, headers=admin_csrf, json=payload).json()
+    assert admin.post(op_url, headers=admin_csrf, json=payload | {"evidence_ref": "different-case"}).status_code == 409
+    assert a.get("/api/wallet").json()["available"] == "2.99775"
+    with sqlite_connection() as conn:
+        audit = conn.execute("SELECT action, owner_id FROM admin_billing_audit ORDER BY rowid").fetchall()
+    assert [tuple(row) for row in audit] == [
+        ("support_user", owner_a), ("wallet_read", owner_a), ("support_run", owner_a), ("reconcile", owner_a),
+    ]

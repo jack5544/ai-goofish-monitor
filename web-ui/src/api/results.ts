@@ -5,6 +5,7 @@ export interface GetResultContentParams {
   recommended_only?: boolean;
   ai_recommended_only?: boolean;
   keyword_recommended_only?: boolean;
+  exact_title_only?: boolean;
   include_hidden?: boolean;
   sort_by?: 'crawl_time' | 'publish_time' | 'price' | 'keyword_hit_count';
   sort_order?: 'asc' | 'desc';

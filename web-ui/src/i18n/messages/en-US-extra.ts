@@ -1,6 +1,7 @@
 const enUSExtra = {
   tasks: {
     runs: {
+      processed: "{count} results saved",
       "title": "Runs and costs",
       "criteria": "Criteria generation and edit charges",
       "empty": "No task runs yet.",
@@ -69,6 +70,8 @@ const enUSExtra = {
       taskNamePlaceholder: 'Example: Sony A7M4 Camera',
       keyword: 'Search Keyword',
       keywordPlaceholder: 'Example: a7m4',
+      requireExactTitle: 'Require full search phrase in title',
+      requireExactTitleHint: 'Only collect listings whose titles contain the full search phrase in order, with no gaps.',
       decisionMode: 'Decision Mode',
       decisionModePlaceholder: 'Select a decision mode',
       aiMode: 'AI Decision',
