@@ -33,6 +33,7 @@ from src.services.task_generation_runner import (
 from src.services.task_payloads import serialize_task, serialize_tasks
 from src.domain.models.task import TaskCreate, TaskUpdate, TaskGenerateRequest
 from src.prompt_utils import generate_criteria
+from src.services.ai_usage_service import usage_operation
 from src.utils import resolve_task_log_path
 from src.services.account_strategy_service import normalize_account_strategy
 from src.infrastructure.persistence.storage_names import TENANT_RESULT_PREFIX, build_result_filename, task_storage_key
@@ -289,10 +290,15 @@ async def update_task(
                 output_filename = f"prompts/{safe_keyword}_criteria.txt"
                 print(f"目标文件路径: {output_filename}")
                 print("开始调用 AI 生成新的分析标准...")
-                generated_criteria = await generate_criteria(
-                    user_description=description_for_ai,
-                    reference_file_path="prompts/macbook_criteria.txt"
-                )
+                with usage_operation(
+                    "criteria_edit", owner_id=existing_task.owner_id, task_id=task_id,
+                ) as journal:
+                    generated_criteria = await generate_criteria(
+                        user_description=description_for_ai,
+                        reference_file_path="prompts/macbook_criteria.txt"
+                    )
+                    if generated_criteria:
+                        journal.accept()
                 if not generated_criteria or len(generated_criteria.strip()) == 0:
                     print("AI 返回的内容为空")
                     raise HTTPException(status_code=500, detail="AI 未能生成分析标准，返回内容为空。")

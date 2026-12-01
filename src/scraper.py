@@ -7,6 +7,7 @@ import tempfile
 from datetime import datetime
 from typing import Optional
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from playwright.async_api import (
     Response,
@@ -24,6 +25,8 @@ from src.config import (
     AI_DEBUG_MODE,
     DETAIL_API_URL_PATTERN,
     LOGIN_IS_EDGE,
+    MODEL_NAME,
+    client as vision_client,
     RUN_HEADLESS,
     RUNNING_IN_DOCKER,
     SKIP_AI_ANALYSIS,
@@ -61,6 +64,9 @@ from src.services.result_storage_service import (
     load_processed_item_ids, load_processed_link_keys, normalize_search_item_id,
 )
 from src.services.seller_profile_cache import SellerProfileCache
+from src.services.remote_visual_relevance import RemoteVisualProvider
+from src.services.visual_reference_store import get_visual_reference_store, InvalidReferenceImage
+from src.services.web_session_service import ADMIN_USER_ID
 from src.services.search_pagination import (
     advance_search_page,
     is_search_results_response,
@@ -512,7 +518,17 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     """
     keyword = task_config["keyword"]
     storage_key = task_storage_key(keyword, task_config.get("owner_id"), task_config.get("id"))
-    is_user_task = task_config.get("owner_id") not in (None, "administrator")
+    owner_id = task_config.get("owner_id") or ADMIN_USER_ID
+    is_user_task = owner_id != ADMIN_USER_ID
+    billing_run_id = uuid4().hex
+    reference_paths = []
+    if task_config.get("visual_filter_enabled") and not is_user_task:
+        store = get_visual_reference_store()
+        for reference in task_config.get("visual_reference_images") or ():
+            try:
+                reference_paths.append(str(store.path(reference)))
+            except (InvalidReferenceImage, FileNotFoundError):
+                log_time("参考图片不可读取，已跳过。")
 
     async def notify_for_task(item, reason):
         if not is_user_task:
@@ -669,6 +685,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 ai_analyzer=get_ai_analysis,
                 notifier=notify_for_task,
                 saver=lambda record, _: save_to_jsonl(record, storage_key),
+                visual_relevance_provider=(
+                    RemoteVisualProvider(vision_client, MODEL_NAME)
+                    if reference_paths and vision_client and MODEL_NAME else None
+                ),
             )
 
             # 增强反检测脚本（模拟真实移动设备）
@@ -1166,7 +1186,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         zhima_credit_text=zhima_credit_text,
                                         registration_duration_text=registration_duration_text,
                                         visual_filter_enabled=bool(task_config.get("visual_filter_enabled", False)),
-                                        visual_reference_images=tuple(task_config.get("visual_reference_images") or []),
+                                        visual_reference_images=tuple(reference_paths),
+                                        owner_id=owner_id,
+                                        task_id=task_config.get("id"),
+                                        run_id=billing_run_id,
                                         visual_similarity_threshold=float(task_config.get("visual_similarity_threshold", 0.75)),
                                     )
                                 )

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AIPricingCard from '@/components/settings/AIPricingCard.vue'
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -34,6 +35,7 @@ const {
   testAiConnection
 } = useSettings()
 
+const pricingRevision = ref(0)
 const activeTab = ref('ai')
 const route = useRoute()
 const validTabs = new Set(['notifications', 'ai', 'rotation', 'status', 'prompts'])
@@ -78,6 +80,7 @@ async function handleTestNotification(payload: {
 async function handleSaveAi() {
   try {
     await saveAiSettings()
+    pricingRevision.value += 1
     notifySuccess(t('settings.ai.saved'))
   } catch (e) {
     notifyError(t('settings.ai.saveFailed'), (e as Error).message)
@@ -235,6 +238,7 @@ watch(selectedPrompt, async (value) => {
             <Button @click="handleSaveAi" :disabled="isSaving">{{ t('settings.ai.save') }}</Button>
           </CardFooter>
         </Card>
+        <AIPricingCard v-if="isReady" :revision="pricingRevision" :disabled="isSaving" />
       </TabsContent>
 
       <!-- Rotation Tab -->

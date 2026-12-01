@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
 from src.keyword_rule_engine import build_search_text, evaluate_keyword_rules
-from src.services.visual_relevance import VisualRelevanceProvider, decide_visual_relevance
+from src.services.visual_relevance import (
+    VisualJudgment, VisualRelevanceProvider, decide_remote_visual_relevance, decide_visual_relevance,
+)
+from src.services.ai_usage_service import usage_operation
+from src.services.web_session_service import ADMIN_USER_ID
 
 
 SellerLoader = Callable[[str], Awaitable[dict]]
@@ -34,6 +38,9 @@ class ItemAnalysisJob:
     visual_filter_enabled: bool = False
     visual_reference_images: tuple[str, ...] = ()
     visual_similarity_threshold: float = 0.75
+    owner_id: str = ADMIN_USER_ID
+    task_id: int | None = None
+    run_id: str | None = None
 
 
 class ItemAnalysisDispatcher:
@@ -105,7 +112,7 @@ class ItemAnalysisDispatcher:
         return await self._run_ai_analysis(job, record)
 
     async def _apply_visual_relevance(self, job: ItemAnalysisJob, record: dict) -> None:
-        if not job.visual_filter_enabled:
+        if not job.visual_filter_enabled or job.decision_mode != "keyword":
             return
         analysis = record["ai_analysis"]
         text_matched = bool(analysis.get("is_recommended"))
@@ -135,15 +142,18 @@ class ItemAnalysisDispatcher:
             )
             if not image_paths:
                 raise ValueError("candidate_image_download_failed")
-            score = await self._visual_relevance_provider.score(
-                reference_image_paths=job.visual_reference_images,
-                candidate_image_path=image_paths[0],
-            )
-            visual = decide_visual_relevance(
-                score,
-                threshold=job.visual_similarity_threshold,
-                text_matched=text_matched,
-            )
+            item_id = item_data.get("商品ID")
+            with usage_operation(
+                "visual_comparison", owner_id=job.owner_id, task_id=job.task_id, run_id=job.run_id,
+                item_id=str(item_id) if item_id is not None else None,
+            ):
+                score = await self._visual_relevance_provider.score(
+                    reference_image_paths=job.visual_reference_images, candidate_image_path=image_paths[0],
+                )
+            if isinstance(score, VisualJudgment):
+                visual = decide_remote_visual_relevance(score, text_matched=text_matched)
+            else:
+                visual = decide_visual_relevance(score, threshold=job.visual_similarity_threshold, text_matched=text_matched)
         except Exception as exc:
             visual = decide_visual_relevance(
                 None,
@@ -189,7 +199,14 @@ class ItemAnalysisDispatcher:
             image_paths = await self._download_images(job, record)
             if not job.prompt_text:
                 return self._build_ai_error_result("任务未配置AI prompt，跳过分析。")
-            ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
+            item_id = (record.get("商品信息") or {}).get("商品ID")
+            with usage_operation(
+                "item_analysis", owner_id=job.owner_id, task_id=job.task_id, run_id=job.run_id,
+                item_id=str(item_id) if item_id is not None else None,
+            ) as journal:
+                ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
+                if ai_result:
+                    journal.accept()
             if not ai_result:
                 return self._build_ai_error_result(
                     "AI analysis returned None after retries.",

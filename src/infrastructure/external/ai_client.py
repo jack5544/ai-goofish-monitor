@@ -16,6 +16,7 @@ from src.ai_message_builder import (
 )
 from src.infrastructure.config.settings import AISettings
 from src.infrastructure.config.env_manager import env_manager
+from src.services.ai_usage_service import current_usage_operation, usage_operation
 from src.services.ai_request_compat import (
     CHAT_COMPLETIONS_API_MODE,
     RESPONSES_API_MODE,
@@ -114,7 +115,8 @@ class AIClient:
 
             return AsyncOpenAI(
                 api_key=self.settings.api_key,
-                base_url=self.settings.base_url
+                base_url=self.settings.base_url,
+                max_retries=0,
             )
         except Exception as e:
             print(f"初始化 AI 客户端失败: {e}")
@@ -171,8 +173,12 @@ class AIClient:
 
         try:
             messages = self._build_messages(product_data, image_paths, prompt_text)
-            response = await self._call_ai(messages)
-            return self._parse_response(response)
+            with usage_operation("item_analysis") as journal:
+                response = await self._call_ai(messages)
+                result = self._parse_response(response)
+                if result:
+                    journal.accept()
+                return result
         except Exception as e:
             print(f"AI 分析失败: {e}")
             return None
@@ -203,73 +209,78 @@ class AIClient:
         enable_json_output: Optional[bool] = None,
     ) -> str:
         """调用 AI API"""
-        api_mode = CHAT_COMPLETIONS_API_MODE
-        use_response_format = (
-            self.settings.enable_response_format
-            if enable_json_output is None
-            else enable_json_output
-        )
-        use_temperature = True
-        max_attempts = 4
-
-        for attempt in range(max_attempts):
-            request_params = build_ai_request_params(
-                api_mode,
-                model=self.settings.model_name,
-                messages=messages,
-                temperature=temperature,
-                max_output_tokens=max_output_tokens,
-                enable_json_output=use_response_format,
+        implicit = current_usage_operation() is None
+        with usage_operation("model_text") as journal:
+            api_mode = CHAT_COMPLETIONS_API_MODE
+            use_response_format = (
+                self.settings.enable_response_format
+                if enable_json_output is None
+                else enable_json_output
             )
-            if not use_temperature:
-                request_params = remove_temperature_param(request_params)
+            use_temperature = True
+            max_attempts = 4
 
-            if self.settings.enable_thinking:
-                request_params["extra_body"] = {"enable_thinking": False}
-
-            try:
-                response = await create_ai_response_async(
-                    self.client,
+            for attempt in range(max_attempts):
+                request_params = build_ai_request_params(
                     api_mode,
-                    request_params,
+                    model=self.settings.model_name,
+                    messages=messages,
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                    enable_json_output=use_response_format,
                 )
-                return extract_ai_response_content(response)
-            except EmptyAIResponseError as exc:
-                if attempt < max_attempts - 1:
-                    print(
-                        f"AI响应为空，正在自动重试 ({attempt + 2}/{max_attempts})"
-                    )
-                    continue
-                raise exc
-            except Exception as exc:
-                changed = False
-                if (
-                    api_mode == CHAT_COMPLETIONS_API_MODE
-                    and is_chat_completions_api_unsupported_error(exc)
-                ):
-                    api_mode = RESPONSES_API_MODE
-                    changed = True
-                    print("当前服务未实现 Chat Completions API，正在自动回退到 Responses API")
-                elif (
-                    api_mode == RESPONSES_API_MODE
-                    and is_responses_api_unsupported_error(exc)
-                ):
-                    api_mode = CHAT_COMPLETIONS_API_MODE
-                    changed = True
-                    print("当前服务未实现 Responses API，正在自动回退到 Chat Completions API")
-                if use_response_format and is_json_output_unsupported_error(exc):
-                    use_response_format = False
-                    changed = True
-                    print("当前模型不支持结构化 JSON 输出，正在自动重试并移除该参数")
-                if use_temperature and is_temperature_unsupported_error(exc):
-                    use_temperature = False
-                    changed = True
-                    print("当前模型不支持 temperature 参数，正在自动重试并移除该参数")
-                if changed and attempt < max_attempts - 1:
-                    continue
-                raise
+                if not use_temperature:
+                    request_params = remove_temperature_param(request_params)
 
-        raise RuntimeError("AI 调用在兼容性重试后仍未返回结果")
+                if self.settings.enable_thinking:
+                    request_params["extra_body"] = {"enable_thinking": False}
+
+                try:
+                    response = await create_ai_response_async(
+                        self.client,
+                        api_mode,
+                        request_params,
+                    )
+                    content = extract_ai_response_content(response)
+                    if implicit:
+                        journal.accept()
+                    return content
+                except EmptyAIResponseError as exc:
+                    if attempt < max_attempts - 1:
+                        print(
+                            f"AI响应为空，正在自动重试 ({attempt + 2}/{max_attempts})"
+                        )
+                        continue
+                    raise exc
+                except Exception as exc:
+                    changed = False
+                    if (
+                        api_mode == CHAT_COMPLETIONS_API_MODE
+                        and is_chat_completions_api_unsupported_error(exc)
+                    ):
+                        api_mode = RESPONSES_API_MODE
+                        changed = True
+                        print("当前服务未实现 Chat Completions API，正在自动回退到 Responses API")
+                    elif (
+                        api_mode == RESPONSES_API_MODE
+                        and is_responses_api_unsupported_error(exc)
+                    ):
+                        api_mode = CHAT_COMPLETIONS_API_MODE
+                        changed = True
+                        print("当前服务未实现 Responses API，正在自动回退到 Chat Completions API")
+                    if use_response_format and is_json_output_unsupported_error(exc):
+                        use_response_format = False
+                        changed = True
+                        print("当前模型不支持结构化 JSON 输出，正在自动重试并移除该参数")
+                    if use_temperature and is_temperature_unsupported_error(exc):
+                        use_temperature = False
+                        changed = True
+                        print("当前模型不支持 temperature 参数，正在自动重试并移除该参数")
+                    if changed and attempt < max_attempts - 1:
+                        continue
+                    raise
+
+            raise RuntimeError("AI 调用在兼容性重试后仍未返回结果")
 
     def _parse_response(self, response_text: str) -> Optional[Dict]:
         """解析 AI 响应"""

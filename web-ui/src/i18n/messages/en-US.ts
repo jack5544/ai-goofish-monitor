@@ -285,6 +285,17 @@ const enUS = {
     trimmedNotice: '...log output was truncated to keep only the newest content...',
   },
   settings: {
+    pricing: {
+      "title": "Provider pricing",
+      "hint": "Save the provider URL and model first. Leave the image rate blank when images are billed as input tokens.",
+      "input_rate": "Input (RMB per million tokens)",
+      "output_rate": "Output (RMB per million tokens)",
+      "cached_rate": "Cached input (optional, RMB per million tokens)",
+      "image_rate": "Separate image rate (optional, RMB per image)",
+      "version": "Version {id}",
+      "saved": "Price version saved.",
+      "save": "Save price version"
+    },
     title: 'Settings',
     tabs: {
       ai: 'AI Model',

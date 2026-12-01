@@ -1,6 +1,7 @@
 """AI 请求兼容性辅助逻辑。"""
 
 import copy
+from src.services.ai_usage_service import current_usage_operation, usage_operation
 from typing import Any, Dict, Iterable, List
 
 
@@ -131,30 +132,44 @@ def build_ai_request_params(
     raise ValueError(f"不支持的 AI API 模式: {api_mode}")
 
 
-async def create_ai_response_async(
-    client: Any,
-    api_mode: str,
-    request_params: Dict[str, Any],
-) -> Any:
-    """根据 API 模式发起异步请求。"""
+def _create_method(client, api_mode):
     if api_mode == RESPONSES_API_MODE:
-        return await client.responses.create(**request_params)
+        return client.responses.create
     if api_mode == CHAT_COMPLETIONS_API_MODE:
-        return await client.chat.completions.create(**request_params)
+        return client.chat.completions.create
     raise ValueError(f"不支持的 AI API 模式: {api_mode}")
 
 
-def create_ai_response_sync(
-    client: Any,
-    api_mode: str,
-    request_params: Dict[str, Any],
-) -> Any:
-    """根据 API 模式发起同步请求。"""
-    if api_mode == RESPONSES_API_MODE:
-        return client.responses.create(**request_params)
-    if api_mode == CHAT_COMPLETIONS_API_MODE:
-        return client.chat.completions.create(**request_params)
-    raise ValueError(f"不支持的 AI API 模式: {api_mode}")
+async def create_ai_response_async(client: Any, api_mode: str, request_params: Dict[str, Any]) -> Any:
+    method = _create_method(client, api_mode)
+    implicit = current_usage_operation() is None
+    with usage_operation("direct_request") as journal:
+        attempt_id = journal.attempt(client, api_mode, request_params)
+        try:
+            response = await method(**request_params)
+        except BaseException as exc:
+            journal.failed(attempt_id, exc)
+            raise
+        journal.received(attempt_id, response, request_params)
+        if implicit:
+            journal.accept()
+        return response
+
+
+def create_ai_response_sync(client: Any, api_mode: str, request_params: Dict[str, Any]) -> Any:
+    method = _create_method(client, api_mode)
+    implicit = current_usage_operation() is None
+    with usage_operation("direct_request") as journal:
+        attempt_id = journal.attempt(client, api_mode, request_params)
+        try:
+            response = method(**request_params)
+        except BaseException as exc:
+            journal.failed(attempt_id, exc)
+            raise
+        journal.received(attempt_id, response, request_params)
+        if implicit:
+            journal.accept()
+        return response
 
 
 def is_temperature_unsupported_error(error: Exception) -> bool:

@@ -285,6 +285,17 @@ const zhCN = {
     trimmedNotice: '...日志过长已截断，仅保留最新内容...',
   },
   settings: {
+    pricing: {
+      "title": "供应商费率",
+      "hint": "先保存供应商地址和模型名称。图片已计入输入 token 时，请将独立图片费率留空。",
+      "input_rate": "输入（元／百万 token）",
+      "output_rate": "输出（元／百万 token）",
+      "cached_rate": "缓存输入（可选，元／百万 token）",
+      "image_rate": "独立图片费率（可选，元／张）",
+      "version": "版本 {id}",
+      "saved": "费率版本已保存。",
+      "save": "保存费率版本"
+    },
     title: '系统设置',
     tabs: {
       ai: 'AI 模型',
