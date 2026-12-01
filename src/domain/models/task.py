@@ -137,6 +137,7 @@ class Task(BaseModel):
     region: Optional[str] = None
     decision_mode: Literal["ai", "keyword"] = "ai"
     keyword_rules: List[str] = Field(default_factory=list)
+    require_exact_title: bool = False
     visual_filter_enabled: bool = False
     visual_reference_images: List[str] = Field(default_factory=list)
     visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
@@ -195,6 +196,7 @@ class TaskCreate(BaseModel):
     region: Optional[str] = None
     decision_mode: Literal["ai", "keyword"] = "ai"
     keyword_rules: List[str] = Field(default_factory=list)
+    require_exact_title: bool = False
     visual_filter_enabled: bool = False
     visual_reference_images: List[str] = Field(default_factory=list)
     visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
@@ -270,6 +272,7 @@ class TaskUpdate(BaseModel):
     region: Optional[str] = None
     decision_mode: Optional[Literal["ai", "keyword"]] = None
     keyword_rules: Optional[List[str]] = None
+    require_exact_title: Optional[bool] = None
     visual_filter_enabled: Optional[bool] = None
     visual_reference_images: Optional[List[str]] = None
     visual_similarity_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -342,6 +345,7 @@ class TaskGenerateRequest(BaseModel):
     region: Optional[str] = None
     decision_mode: Literal["ai", "keyword"] = "ai"
     keyword_rules: List[str] = Field(default_factory=list)
+    require_exact_title: bool = False
     visual_filter_enabled: bool = False
     visual_reference_images: List[str] = Field(default_factory=list)
     visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)

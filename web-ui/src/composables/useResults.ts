@@ -34,6 +34,7 @@ export function useResults() {
       recommended_only: false,
       ai_recommended_only: false,
       keyword_recommended_only: false,
+      exact_title_only: false,
       include_hidden: false,
       sort_by: 'crawl_time',
       sort_order: 'desc',

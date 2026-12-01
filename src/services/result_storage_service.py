@@ -10,7 +10,9 @@ from datetime import datetime
 
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
 from src.infrastructure.persistence.sqlite_connection import sqlite_connection
-from src.infrastructure.persistence.storage_names import TENANT_RESULT_PREFIX, build_result_filename
+from src.infrastructure.persistence.storage_names import (
+    RESULT_FILE_SUFFIX, TENANT_RESULT_PREFIX, build_result_filename,
+)
 from src.services.price_history_service import parse_price_value
 from src.services.result_blacklist_service import (
     match_blacklist_keywords,
@@ -52,6 +54,7 @@ def _build_query_conditions(
     filename: str,
     ai_recommended_only: bool,
     keyword_recommended_only: bool,
+    exact_title_only: bool = False,
 ) -> tuple[str, list]:
     conditions = ["result_filename = ?"]
     params: list = [filename]
@@ -63,6 +66,8 @@ def _build_query_conditions(
         conditions.append("is_recommended = 1")
         conditions.append("analysis_source = ?")
         params.append("keyword")
+    if exact_title_only:
+        conditions.append("title <> '未知标题' AND length(trim(keyword)) > 0 AND instr(title, trim(keyword)) > 0")
     return " AND ".join(conditions), params
 
 
@@ -88,6 +93,33 @@ def _load_blacklist_keywords_from_conn(conn, filename: str) -> list[str]:
     except json.JSONDecodeError:
         return []
     return normalize_blacklist_keywords(payload)
+
+
+def _result_requires_exact_title_from_conn(conn, filename: str) -> bool:
+    """Apply the current task's hard title rule to historical rows too."""
+    if filename.startswith(TENANT_RESULT_PREFIX):
+        owner_id, separator, task_id = filename.removeprefix(TENANT_RESULT_PREFIX).removesuffix(RESULT_FILE_SUFFIX).partition("_task_")
+        if not separator or not task_id.isascii() or not task_id.isdecimal():
+            return False
+        return conn.execute(
+            "SELECT 1 FROM tasks WHERE id = ? AND owner_id = ? AND require_exact_title = 1",
+            (task_id, owner_id),
+        ).fetchone() is not None
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM tasks
+        WHERE require_exact_title = 1 AND owner_id = 'administrator'
+          AND trim(keyword) IN (
+              SELECT DISTINCT trim(keyword)
+              FROM result_items
+              WHERE result_filename = ?
+          )
+        LIMIT 1
+        """,
+        (filename,),
+    ).fetchone()
+    return row is not None
 
 
 def _decorate_record_visibility(record: dict, status: str | None, blacklist_keywords: list[str]) -> dict:
@@ -120,11 +152,16 @@ def _load_filtered_records_from_conn(
     sort_by: str,
     sort_order: str,
     include_hidden: bool,
+    exact_title_only: bool = False,
 ) -> list[dict]:
+    exact_title_only = exact_title_only or _result_requires_exact_title_from_conn(
+        conn, filename
+    )
     where_clause, params = _build_query_conditions(
         filename=filename,
         ai_recommended_only=ai_recommended_only,
         keyword_recommended_only=keyword_recommended_only,
+        exact_title_only=exact_title_only,
     )
     order_clause = _sort_expression(sort_by, sort_order)
     rows = conn.execute(
@@ -147,21 +184,24 @@ def _load_filtered_records_from_conn(
     return records
 
 
-async def save_result_record(record: dict, keyword: str, *, replace_decision=False) -> bool:
-    return await asyncio.to_thread(_save_result_record_sync, record, keyword, replace_decision=replace_decision)
+async def save_result_record(record: dict, keyword: str, *, replace_decision=False, deduplicate_item_id=False) -> bool:
+    return await asyncio.to_thread(
+        _save_result_record_sync, record, keyword, replace_decision=replace_decision, deduplicate_item_id=deduplicate_item_id,
+    )
 
 
-def _save_result_record_sync(record: dict, keyword: str, *, replace_decision=False) -> bool:
+def _save_result_record_sync(record: dict, keyword: str, *, replace_decision=False, deduplicate_item_id=False) -> bool:
     bootstrap_sqlite_storage()
     item = record.get("商品信息", {}) or {}
     analysis = record.get("ai_analysis", {}) or {}
     link = str(item.get("商品链接") or "")
     user_task = keyword.startswith(TENANT_RESULT_PREFIX)
     item_id = normalize_search_item_id(item.get("商品ID"))
-    if user_task and not item_id:
+    deduplicate_item_id = user_task or deduplicate_item_id
+    if deduplicate_item_id and not item_id:
         return False
     link_unique_key = (
-        f"item:{item_id}" if user_task else
+        f"item:{item_id}" if deduplicate_item_id else
         _get_link_unique_key(link) if link else _fallback_unique_key(record, item)
     )
     keyword_hit_count = analysis.get("keyword_hit_count", 0)
@@ -179,6 +219,13 @@ def _save_result_record_sync(record: dict, keyword: str, *, replace_decision=Fal
             keyword_hit_count = excluded.keyword_hit_count, raw_json = excluded.raw_json
     """ if user_task and replace_decision else ""
     with sqlite_connection() as conn:
+        if deduplicate_item_id and not user_task:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                "SELECT 1 FROM result_items WHERE result_filename = ? AND item_id = ?",
+                (build_result_filename(keyword), item_id),
+            ).fetchone():
+                return False
         cursor = conn.execute(
             """
             INSERT OR IGNORE INTO result_items (
@@ -195,7 +242,7 @@ def _save_result_record_sync(record: dict, keyword: str, *, replace_decision=Fal
                 item.get("发布时间"),
                 parse_price_value(item.get("当前售价")),
                 item.get("当前售价"),
-                item.get("商品ID"),
+                item_id if deduplicate_item_id else item.get("商品ID"),
                 item.get("商品标题"),
                 link,
                 link_unique_key,
@@ -207,7 +254,7 @@ def _save_result_record_sync(record: dict, keyword: str, *, replace_decision=Fal
             ),
         )
         conn.commit()
-    return cursor.rowcount > 0 if user_task else True
+    return cursor.rowcount > 0 if deduplicate_item_id else True
 
 
 def normalize_search_item_id(value: object) -> str:
@@ -319,6 +366,7 @@ async def query_result_records(
     page: int,
     limit: int,
     include_hidden: bool = False,
+    exact_title_only: bool = False,
 ) -> tuple[int, list[dict]]:
     return await asyncio.to_thread(
         _query_result_records_sync,
@@ -330,6 +378,7 @@ async def query_result_records(
         page,
         limit,
         include_hidden,
+        exact_title_only,
     )
 
 
@@ -342,6 +391,7 @@ def _query_result_records_sync(
     page: int,
     limit: int,
     include_hidden: bool,
+    exact_title_only: bool = False,
 ) -> tuple[int, list[dict]]:
     bootstrap_sqlite_storage()
     offset = max(page - 1, 0) * limit
@@ -354,6 +404,7 @@ def _query_result_records_sync(
             sort_by=sort_by,
             sort_order=sort_order,
             include_hidden=include_hidden,
+            exact_title_only=exact_title_only,
         )
     total = len(records)
     return total, records[offset: offset + limit]
@@ -367,6 +418,7 @@ async def load_all_result_records(
     sort_by: str,
     sort_order: str,
     include_hidden: bool = False,
+    exact_title_only: bool = False,
 ) -> list[dict]:
     return await asyncio.to_thread(
         _load_all_result_records_sync,
@@ -376,6 +428,7 @@ async def load_all_result_records(
         sort_by,
         sort_order,
         include_hidden,
+        exact_title_only,
     )
 
 
@@ -386,6 +439,7 @@ def _load_all_result_records_sync(
     sort_by: str,
     sort_order: str,
     include_hidden: bool,
+    exact_title_only: bool = False,
 ) -> list[dict]:
     bootstrap_sqlite_storage()
     with sqlite_connection() as conn:
@@ -397,6 +451,7 @@ def _load_all_result_records_sync(
             sort_by=sort_by,
             sort_order=sort_order,
             include_hidden=include_hidden,
+            exact_title_only=exact_title_only,
         )
 
 

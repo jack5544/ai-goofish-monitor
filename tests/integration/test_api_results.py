@@ -14,6 +14,62 @@ def _write_jsonl(path, records):
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def test_exact_title_history_filter_and_id_deduplication(tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+
+    from src.domain.models.task import Task
+    from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
+    from src.services.result_storage_service import _save_result_record_sync
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "results.sqlite3"))
+
+    def save(item_id, title, link):
+        return _save_result_record_sync(
+            {"商品信息": {"商品ID": item_id, "商品标题": title, "商品链接": link}},
+            "奥运喷",
+            deduplicate_item_id=True,
+        )
+
+    assert save("100", "Nike 奥运喷 42码", "https://www.goofish.com/item?id=100")
+    assert not save("100", "Nike 奥运喷 42码", "https://pages.goofish.com/sharexy?id=100")
+    assert save("101", "Nike 奥运喷 42码", "https://www.goofish.com/item?id=101")
+    assert save("102", "奥运 喷泡", "https://www.goofish.com/item?id=102")
+    assert save("103", "奥运纪念钞", "https://www.goofish.com/item?id=103")
+    assert save("104", "", "https://www.goofish.com/item?id=104")
+
+    app = FastAPI()
+    app.include_router(results.router)
+    client = TestClient(app)
+    endpoint = "/api/results/奥运喷_full_data.jsonl"
+    filtered = client.get(endpoint, params={"exact_title_only": True}).json()
+    assert filtered["total_items"] == 2
+    assert {row["商品信息"]["商品ID"] for row in filtered["items"]} == {"100", "101"}
+    assert client.get(endpoint).json()["total_items"] == 5
+
+    asyncio.run(SqliteTaskRepository().save(Task(
+        task_name="奥运喷",
+        enabled=True,
+        keyword="奥运喷",
+        max_pages=3,
+        personal_only=True,
+        ai_prompt_base_file="prompts/base_prompt.txt",
+        ai_prompt_criteria_file="",
+        require_exact_title=True,
+    )))
+    task_filtered = client.get(endpoint).json()
+    assert task_filtered["total_items"] == 2
+    assert {row["商品信息"]["商品ID"] for row in task_filtered["items"]} == {"100", "101"}
+
+    with sqlite3.connect(tmp_path / "results.sqlite3") as db:
+        assert db.execute("SELECT count(*) FROM result_items").fetchone() == (5,)
+
+    export = client.get(endpoint + "/export")
+    assert export.status_code == 200
+    assert "Nike 奥运喷 42码" in export.text
+    assert "奥运纪念钞" not in export.text
+
 def test_results_filter_and_sort_for_keyword_recommendations(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     jsonl_dir = tmp_path / "jsonl"

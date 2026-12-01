@@ -57,6 +57,7 @@ const selectionScopeKey = computed(() =>
     selectedFile.value || '',
     filters.ai_recommended_only,
     filters.keyword_recommended_only,
+    filters.exact_title_only,
     filters.include_hidden,
     filters.sort_by,
     filters.sort_order,
@@ -70,6 +71,7 @@ const selectionQuery = computed<SelectionPreviewPayload['query']>(() => ({
     filters.ai_recommended_only ||
     (filters.recommended_only && !filters.keyword_recommended_only),
   keyword_recommended_only: filters.keyword_recommended_only,
+  exact_title_only: filters.exact_title_only,
   sort_by: filters.sort_by,
   sort_order: filters.sort_order,
   page: page.value,
@@ -407,6 +409,7 @@ async function resumeWatchTarget(item: ResultItem) {
       v-model:selectedFile="selectedFile"
       v-model:aiRecommendedOnly="filters.ai_recommended_only"
       v-model:keywordRecommendedOnly="filters.keyword_recommended_only"
+      v-model:exactTitleOnly="filters.exact_title_only"
       v-model:includeHidden="filters.include_hidden"
       v-model:sortBy="filters.sort_by"
       v-model:sortOrder="filters.sort_order"

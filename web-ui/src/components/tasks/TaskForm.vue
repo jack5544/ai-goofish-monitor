@@ -223,6 +223,7 @@ watch(() => [props.mode, props.initialData, props.defaultValues, props.defaultAc
       new_publish_option: '__none__',
       region: '',
       decision_mode: 'ai',
+      require_exact_title: false,
       ...defaultValues,
     }
     if (!form.value.account_strategy) {
@@ -415,6 +416,14 @@ function handleSubmit() {
             class="min-h-[120px]"
             :placeholder="t('tasks.form.keywordRulesPlaceholder')"
           />
+        </div>
+      </div>
+
+      <div class="grid gap-2 sm:grid-cols-4 sm:items-start sm:gap-4">
+        <Label for="require-exact-title" class="sm:text-right">{{ t('tasks.form.requireExactTitle') }}</Label>
+        <div class="space-y-1 sm:col-span-3">
+          <Switch id="require-exact-title" v-model="form.require_exact_title" aria-describedby="exact-title-hint" />
+          <p id="exact-title-hint" class="text-xs text-muted-foreground">{{ t('tasks.form.requireExactTitleHint') }}</p>
         </div>
       </div>
 

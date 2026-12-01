@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { walletApi, type FundingKind, type FundingPreview, type Wallet, type WalletEntry, type WalletUser } from '@/api/wallet'
+import AdminUserSupport from '@/components/billing/AdminUserSupport.vue'
 import WalletLedger from '@/components/billing/WalletLedger.vue'
+import { Badge } from '@/components/ui/badge'
+import { formatDateTime } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -93,9 +96,27 @@ onMounted(() => refreshUsers())
         <p v-if="busy" role="status">{{ $t('wallet.loading') }}</p>
         <p v-if="error" role="alert" class="text-destructive">{{ error }} <Button variant="outline" @click="selected ? select(selected, entryOffset) : refreshUsers()">{{ $t('wallet.retry') }}</Button></p>
         <Table v-if="users.length">
-          <TableHeader><TableRow><TableHead>{{ $t('wallet.email') }}</TableHead><TableHead>{{ $t('wallet.balance') }}</TableHead><TableHead>{{ $t('wallet.action') }}</TableHead></TableRow></TableHeader>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{{ $t('wallet.email') }}</TableHead>
+              <TableHead class="hidden md:table-cell">{{ $t('wallet.registeredAt') }}</TableHead>
+              <TableHead>{{ $t('wallet.available') }}</TableHead>
+              <TableHead class="hidden sm:table-cell">{{ $t('wallet.taskCount') }}</TableHead>
+              <TableHead>{{ $t('wallet.action') }}</TableHead>
+            </TableRow>
+          </TableHeader>
           <TableBody><TableRow v-for="user in users" :key="user.id">
-            <TableCell>{{ user.email }}</TableCell><TableCell class="tabular-nums">¥{{ user.balance }}</TableCell>
+            <TableCell class="whitespace-normal">
+              <span class="break-all">{{ user.email }}</span>
+              <Badge variant="secondary" class="ml-1">{{ $t('wallet.userStates.' + user.state) }}</Badge>
+              <p class="text-xs text-muted-foreground md:hidden">{{ formatDateTime(user.verified_at, { dateStyle: 'short', timeStyle: 'short' }) }}</p>
+              <p class="text-xs text-muted-foreground sm:hidden">{{ $t('wallet.taskCount') }} {{ user.task_count }}</p>
+            </TableCell>
+            <TableCell class="hidden md:table-cell">{{ formatDateTime(user.verified_at, { dateStyle: 'short', timeStyle: 'short' }) }}</TableCell>
+            <TableCell class="tabular-nums">¥{{ user.available }}
+              <span v-if="user.held !== '0.00'" class="block text-xs text-muted-foreground">{{ $t('wallet.held') }} ¥{{ user.held }}</span>
+            </TableCell>
+            <TableCell class="hidden sm:table-cell">{{ user.task_count }}</TableCell>
             <TableCell><Button variant="outline" :disabled="busy" @click="select(user)">{{ $t('wallet.open') }}</Button></TableCell>
           </TableRow></TableBody>
         </Table>
@@ -123,6 +144,7 @@ onMounted(() => refreshUsers())
         </div>
       </CardContent>
     </Card>
+    <AdminUserSupport v-if="selected && wallet" :key="selected.id" :user-id="selected.id" />
     <Dialog :open="open" @update:open="value => { if (!saving) open = value }">
       <DialogContent>
         <DialogHeader><DialogTitle>{{ $t('wallet.fund') }}</DialogTitle><DialogDescription>{{ selected?.email }}</DialogDescription></DialogHeader>

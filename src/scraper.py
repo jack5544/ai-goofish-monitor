@@ -51,6 +51,7 @@ from src.rotation import RotationPool, load_state_files, parse_proxy_pool, Rotat
 from src.failure_guard import FailureGuard
 from src.services.account_strategy_service import resolve_account_runtime_plan
 from src.infrastructure.persistence.storage_names import build_result_filename, task_storage_key
+from src.keyword_rule_engine import title_contains_search_phrase
 from src.services.ai_billing_service import operation_key
 from src.services.task_run_service import finish_run
 from src.services.result_storage_service import save_result_record
@@ -548,16 +549,21 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     if decision_mode not in {"ai", "keyword"}:
         decision_mode = "ai"
     keyword_rules = task_config.get("keyword_rules") or []
+    require_exact_title = bool(task_config.get("require_exact_title"))
+    deduplicate_ids = is_user_task or require_exact_title
     paid_task = is_user_task and (decision_mode == "ai" or task_config.get("visual_filter_enabled"))
     demand_fingerprint = operation_key(
         keyword, decision_mode, ai_prompt_text, analyze_images, keyword_rules,
         task_config.get("visual_reference_images"), task_config.get("visual_similarity_threshold"),
     ) if paid_task else None
     analysis_issue = None
+    completed_analyses = 0
 
     async def save_for_task(record, _):
         if paid_task:
             return await save_result_record(record, storage_key, replace_decision=True)
+        if require_exact_title:
+            return await save_result_record(record, storage_key, deduplicate_item_id=True)
         return await save_to_jsonl(record, storage_key)
     free_shipping = task_config.get("free_shipping", False)
     raw_new_publish = task_config.get("new_publish_option") or ""
@@ -571,8 +577,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     history_seen_item_ids: set[str] = set()
     historical_snapshots = load_price_snapshots(storage_key)
     result_filename = build_result_filename(storage_key)
-    processed_links = load_processed_link_keys(storage_key) if not is_user_task else set()
-    processed_ids = load_processed_item_ids(storage_key) if is_user_task and not paid_task else set()
+    processed_links = load_processed_link_keys(storage_key) if not deduplicate_ids else set()
+    processed_ids = load_processed_item_ids(storage_key) if deduplicate_ids and not paid_task else set()
     if processed_links or processed_ids:
         print(f"LOG: 发现已存在结果集 {result_filename}，已加载 {len(processed_links)} 个历史商品用于去重。")
     else:
@@ -638,7 +644,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
         return picked or selected_proxy
 
     async def _run_scrape_attempt(state_file: str, proxy_server: Optional[str]) -> int:
-        nonlocal analysis_issue
+        nonlocal analysis_issue, completed_analyses
         processed_item_count = 0
         stop_scraping = False
 
@@ -1048,6 +1054,14 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                     )
                     if not basic_items:
                         break
+                    if require_exact_title:
+                        before_filter = len(basic_items)
+                        basic_items = [
+                            item for item in basic_items
+                            if title_contains_search_phrase(item.get("商品标题"), keyword.strip())
+                            and normalize_search_item_id(item.get("商品ID"))
+                        ]
+                        log_time(f"完整标题筛选：{len(basic_items)}/{before_filter} 条通过。")
                     historical_snapshots.extend(
                         record_market_snapshots(
                             keyword=storage_key,
@@ -1070,7 +1084,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
 
                         unique_key = get_link_unique_key(item_data["商品链接"])
                         item_id = normalize_search_item_id(item_data.get("商品ID"))
-                        if is_user_task and not item_id:
+                        if deduplicate_ids and not item_id:
                             continue
                         if item_id in processed_ids or unique_key in processed_links:
                             log_time(
@@ -1217,7 +1231,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                     )
                                 )
 
-                                if is_user_task:
+                                if deduplicate_ids:
                                     processed_ids.add(item_id)
                                 else:
                                     processed_links.add(unique_key)
@@ -1288,6 +1302,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                     log_time("等待后台分析任务完成...")
                     await analysis_dispatcher.join()
                     analysis_issue = analysis_dispatcher.error_code
+                    completed_analyses += analysis_dispatcher.completed_count
                 log_time("任务执行完毕，浏览器将在5秒后自动关闭...")
                 await asyncio.sleep(5)
                 if debug_limit:
@@ -1404,8 +1419,9 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 print("将尝试轮换账号/IP 后重试...")
 
     known_run = task_config.get("billing_run_id")
+    report_count = completed_analyses if paid_task else processed_item_count
     if last_error:
-        finish_run(known_run, "failed", "collection_failed", items=processed_item_count)
+        finish_run(known_run, "failed", "collection_failed", items=report_count)
         await _record_task_failure(
             task_config, last_error, cookie_path=last_state_path,
             task_key=task_name_for_guard, notify_admin=not is_user_task,
@@ -1417,9 +1433,9 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             "billing_configuration_required": "paused_configuration",
             "ai_pending_reconciliation": "pending_reconciliation",
         }.get(analysis_issue, "analysis_failed")
-        finish_run(known_run, state, analysis_issue, items=processed_item_count)
+        finish_run(known_run, state, analysis_issue, items=report_count)
 
     # 清理任务图片目录
     cleanup_task_images(storage_key if is_user_task else task_config.get("task_name", "default"))
 
-    return processed_item_count
+    return report_count

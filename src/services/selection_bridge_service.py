@@ -359,6 +359,7 @@ class SelectionTarget(BaseModel):
 class SourceQuery(BaseModel):
     ai_recommended_only: bool = False
     keyword_recommended_only: bool = False
+    exact_title_only: bool = False
     sort_by: Literal["crawl_time", "publish_time", "price", "keyword_hit_count"] = "crawl_time"
     sort_order: Literal["asc", "desc"] = "desc"
     page: int = Field(default=1, ge=1)
@@ -843,6 +844,7 @@ class SelectionBridgeService:
                 request.result_set,
                 ai_recommended_only=query.ai_recommended_only,
                 keyword_recommended_only=query.keyword_recommended_only,
+                **({"exact_title_only": True} if query.exact_title_only else {}),
                 sort_by=query.sort_by,
                 sort_order=query.sort_order,
                 page=query.page,
@@ -920,6 +922,7 @@ class SelectionBridgeService:
                 "result_set": request.result_set,
                 "ai_recommended_only": query.ai_recommended_only,
                 "keyword_recommended_only": query.keyword_recommended_only,
+                **({"exact_title_only": True} if query.exact_title_only else {}),
                 "sort_by": query.sort_by,
                 "sort_order": query.sort_order,
                 "page": query.page,

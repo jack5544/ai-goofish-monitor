@@ -123,13 +123,18 @@ class WalletService:
         with sqlite_connection(self.db_path) as conn:
             init_schema(conn)
             rows = conn.execute(
-                """SELECT u.id, u.email, u.verified_at, COALESCE(w.balance, 0) AS balance
+                """SELECT u.id, u.email, u.verified_at, COALESCE(w.balance, 0) AS balance,
+                          (SELECT COUNT(*) FROM tasks t WHERE t.owner_id = u.id) AS task_count,
+                          (SELECT COALESCE(SUM(s.held), 0) FROM ai_settlements s WHERE s.owner_id = u.id) AS held
                    FROM platform_users u LEFT JOIN wallets w ON w.user_id = u.id
                    ORDER BY u.verified_at DESC, u.id LIMIT ? OFFSET ?""",
                 (limit, offset),
             ).fetchall()
-            return [dict(id=row["id"], email=row["email"], verified_at=row["verified_at"],
-                         balance=format_rmb(row["balance"])) for row in rows]
+            return [dict(
+                id=row["id"], email=row["email"], verified_at=row["verified_at"], state="verified",
+                balance=format_rmb(row["balance"]), held=format_rmb(row["held"]),
+                available=format_rmb(row["balance"] - row["held"]), task_count=row["task_count"],
+            ) for row in rows]
 
     def snapshot(self, user_id, *, admin=False, limit=50, offset=0):
         with sqlite_connection(self.db_path) as conn:

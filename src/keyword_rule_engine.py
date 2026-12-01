@@ -10,6 +10,10 @@ _ASCII_TOKEN_KEYWORD_PATTERN = re.compile(r"^[a-z0-9 ]+$")
 _ASCII_TOKEN_BOUNDARY = r"[a-z0-9]"
 
 
+def title_contains_search_phrase(title: str | None, phrase: str) -> bool:
+    return bool(title and title != "未知标题" and phrase and phrase in title)
+
+
 def normalize_text(value: str) -> str:
     return " ".join((value or "").lower().split())
 

@@ -1,6 +1,7 @@
 const zhCNExtra = {
   tasks: {
     runs: {
+      processed: "已保存结果 {count} 件",
       "title": "运行与费用",
       "criteria": "需求生成与编辑实扣",
       "empty": "尚无运行记录。",
@@ -69,6 +70,8 @@ const zhCNExtra = {
       taskNamePlaceholder: '例如：索尼 A7M4 相机',
       keyword: '搜索关键词',
       keywordPlaceholder: '例如：a7m4',
+      requireExactTitle: '标题必须包含完整搜索词',
+      requireExactTitleHint: '开启后，只采集标题中连续出现完整搜索词的商品。',
       decisionMode: '判断模式',
       decisionModePlaceholder: '请选择判断模式',
       aiMode: 'AI判断',

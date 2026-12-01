@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { type TaskRunSummary } from '@/api/tasks'
 import { Badge } from '@/components/ui/badge'
 
-defineProps<{ summary: TaskRunSummary }>()
+defineProps<{ summary: TaskRunSummary; showDiagnostics?: boolean }>()
 const { t, locale } = useI18n()
 </script>
 
@@ -16,6 +16,9 @@ const { t, locale } = useI18n()
         <time :datetime="run.started_at">{{ new Date(run.started_at).toLocaleString(locale) }}</time>
         <Badge variant="secondary">{{ t('tasks.runs.states.' + run.state) }}</Badge>
       </div>
+      <p class="text-muted-foreground">{{ t('tasks.runs.processed', { count: run.item_count }) }}
+        <code v-if="showDiagnostics && run.error_code" class="break-all">· {{ run.error_code }}</code>
+      </p>
       <p v-if="run.state === 'paused_balance'" class="text-muted-foreground">{{ t('tasks.runs.balanceHelp') }}</p>
       <dl class="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
         <div><dt class="text-muted-foreground">{{ t('tasks.runs.actual') }}</dt><dd>¥{{ run.charged }}</dd></div>

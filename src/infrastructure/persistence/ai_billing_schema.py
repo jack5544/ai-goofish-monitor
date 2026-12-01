@@ -118,4 +118,29 @@ AI_BILLING_SCHEMA = (
         PRIMARY KEY(owner_id, operation_key)
     )""",
     """CREATE INDEX IF NOT EXISTS idx_analysis_jobs_task ON analysis_jobs(owner_id, task_id, fingerprint)""",
+    """CREATE TABLE IF NOT EXISTS admin_billing_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        task_id INTEGER,
+        run_id TEXT,
+        operation_id TEXT,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS admin_billing_audit_no_update BEFORE UPDATE ON admin_billing_audit
+       BEGIN SELECT RAISE(ABORT, 'billing audit is immutable'); END""",
+    """CREATE TRIGGER IF NOT EXISTS admin_billing_audit_no_delete BEFORE DELETE ON admin_billing_audit
+       BEGIN SELECT RAISE(ABORT, 'billing audit is immutable'); END""",
+    """CREATE TABLE IF NOT EXISTS ai_reconciliations (
+        operation_id TEXT PRIMARY KEY REFERENCES ai_settlements(operation_id),
+        actor TEXT NOT NULL,
+        resolution TEXT NOT NULL CHECK(resolution IN ('platform_absorbed', 'confirmed_not_run')),
+        evidence_ref TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS ai_reconciliations_no_update BEFORE UPDATE ON ai_reconciliations
+       BEGIN SELECT RAISE(ABORT, 'AI reconciliations are immutable'); END""",
+    """CREATE TRIGGER IF NOT EXISTS ai_reconciliations_no_delete BEFORE DELETE ON ai_reconciliations
+       BEGIN SELECT RAISE(ABORT, 'AI reconciliations are immutable'); END""",
 )
