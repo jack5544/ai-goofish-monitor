@@ -1,5 +1,6 @@
 """AI 请求兼容性辅助逻辑。"""
 
+import asyncio
 import copy
 from src.services.ai_usage_service import current_usage_operation, usage_operation
 from typing import Any, Dict, Iterable, List
@@ -146,9 +147,14 @@ async def create_ai_response_async(client: Any, api_mode: str, request_params: D
     with usage_operation("direct_request") as journal:
         attempt_id = journal.attempt(client, api_mode, request_params)
         try:
-            response = await method(**request_params)
+            if journal.paid:
+                response = await asyncio.wait_for(method(**request_params), timeout=60)
+            else:
+                response = await method(**request_params)
         except BaseException as exc:
-            journal.failed(attempt_id, exc)
+            billing_error = journal.failed(attempt_id, exc)
+            if billing_error is not None and isinstance(exc, Exception):
+                raise billing_error from exc
             raise
         journal.received(attempt_id, response, request_params)
         if implicit:
@@ -164,7 +170,9 @@ def create_ai_response_sync(client: Any, api_mode: str, request_params: Dict[str
         try:
             response = method(**request_params)
         except BaseException as exc:
-            journal.failed(attempt_id, exc)
+            billing_error = journal.failed(attempt_id, exc)
+            if billing_error is not None and isinstance(exc, Exception):
+                raise billing_error from exc
             raise
         journal.received(attempt_id, response, request_params)
         if implicit:

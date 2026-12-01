@@ -1,5 +1,26 @@
 const enUSExtra = {
   tasks: {
+    runs: {
+      "title": "Runs and costs",
+      "criteria": "Criteria generation and edit charges",
+      "empty": "No task runs yet.",
+      "actual": "Charged",
+      "estimate": "Same-size estimate",
+      "samples": "Based on {count} valid samples at rate version {price}.",
+      "refresh": "Refresh",
+      "balanceHelp": "After funding your wallet, start the task again or wait for its next scheduled run.",
+      "states": {
+        "queued": "Queued",
+        "running": "Running",
+        "completed": "Completed",
+        "paused_balance": "Paused for balance",
+        "paused_configuration": "Model configuration required",
+        "pending_reconciliation": "Usage pending review",
+        "analysis_failed": "Analysis incomplete",
+        "failed": "Collection failed",
+        "interrupted": "Interrupted"
+      }
+    },
     title: 'Tasks',
     toasts: {
       created: 'Task created successfully.',
@@ -59,6 +80,24 @@ const enUSExtra = {
       analyzeImagesHint: 'Disable this to analyze only text and seller quality, useful for text-only models or lower token usage.',
       keywordRules: 'Keyword Rules',
       keywordRulesHint: 'Single OR group: any matching keyword recommends the item. One keyword per line or comma-separated; alphanumeric keywords match whole words.',
+      visual: {
+        title: 'Image relevance',
+        enable: 'Enable image filtering',
+        choose: 'Add a reference image',
+        dropHint: 'You can also drag one or more images here.',
+        hint: 'Up to {limit} JPEG, PNG, or WebP images, 5 MB each.',
+        tooManyFiles: 'You can add up to {limit} reference images in total. Try adding fewer images.',
+        preview: 'Reference image {index}',
+        previewFailed: 'Preview unavailable',
+        remove: 'Remove',
+        removeNamed: 'Remove reference image {index}',
+        threshold: 'Similarity threshold (0–1)',
+        uploading: 'Uploading reference image…',
+        invalidFile: 'Choose a JPEG, PNG, or WebP image up to 5 MB.',
+        uploadFailed: 'Upload failed. Select the image again to retry.',
+        referenceRequired: 'Add at least one reference image.',
+        invalidThreshold: 'Enter a threshold between 0 and 1.',
+      },
       keywordRulesPlaceholder: 'Example: a7m4\nVerified Authentic\nFull Frame',
       priceRange: 'Price Range',
       minPrice: 'Min Price',

@@ -29,6 +29,7 @@ from src.services.ai_response_parser import (
     parse_ai_response_json,
 )
 from src.services.ai_usage_service import usage_operation
+from src.services.wallet_service import WalletError
 from src.services.ai_request_compat import (
     CHAT_COMPLETIONS_API_MODE,
     RESPONSES_API_MODE,
@@ -293,7 +294,7 @@ async def get_ai_analysis(product_data, image_paths=None, prompt_text=""):
     item = (product_data.get("商品信息") or {}).get("商品ID")
     with usage_operation("item_analysis", item_id=str(item) if item is not None else None) as journal:
         result = await _get_ai_analysis(product_data, image_paths, prompt_text)
-        if result:
+        if result and not journal.paid:
             journal.accept()
         return result
 
@@ -445,6 +446,8 @@ async def _get_ai_analysis(product_data, image_paths=None, prompt_text=""):
                     continue
                 raise e
 
+        except WalletError:
+            raise
         except Exception as e:
             if (
                 api_mode == CHAT_COMPLETIONS_API_MODE

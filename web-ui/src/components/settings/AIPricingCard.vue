@@ -11,6 +11,7 @@ const props = defineProps<{ revision: number; disabled: boolean }>()
 const { t } = useI18n()
 const fields = ['input_rate', 'output_rate', 'cached_rate', 'image_rate'] as const
 const rates = ref<Record<(typeof fields)[number], string>>({ input_rate: '', output_rate: '', cached_rate: '', image_rate: '' })
+const inputBound = ref('')
 const card = ref<Awaited<ReturnType<typeof getAiPricing>>['pricing']>(null)
 const target = ref<Awaited<ReturnType<typeof getAiPricing>>['target']>(null)
 const error = ref('')
@@ -29,6 +30,7 @@ async function load() {
     if (id !== loadId) return
     card.value = result.pricing
     target.value = result.target
+    inputBound.value = result.pricing?.input_token_bound?.toString() ?? ''
     for (const field of fields) rates.value[field] = result.pricing?.[field] ?? ''
   } catch (cause) {
     if (id === loadId) error.value = (cause as Error).message
@@ -51,6 +53,7 @@ async function save() {
       output_rate: rates.value.output_rate.trim(),
       cached_rate: rates.value.cached_rate?.trim() || null,
       image_rate: rates.value.image_rate?.trim() || null,
+      input_token_bound: inputBound.value ? Number(inputBound.value) : null,
     })
     if (id === loadId) {
       card.value = result.pricing
@@ -77,6 +80,11 @@ async function save() {
             <Label :for="field">{{ t('settings.pricing.' + field) }}</Label>
             <Input :id="field" v-model="rates[field]" inputmode="decimal" maxlength="16" :disabled="busy || disabled" :required="index < 2" />
           </div>
+        </div>
+        <div class="grid gap-2">
+          <Label for="input-token-bound">{{ t('settings.pricing.inputBound') }}</Label>
+          <Input id="input-token-bound" v-model="inputBound" inputmode="numeric" pattern="[0-9]+" maxlength="13" :disabled="busy || disabled" />
+          <p class="text-sm text-muted-foreground">{{ t('settings.pricing.inputBoundHint') }}</p>
         </div>
         <p v-if="target" class="break-all text-sm text-muted-foreground">{{ target.provider_host }} · {{ target.model }}<span v-if="card"> · {{ t('settings.pricing.version', { id: card.id }) }}</span></p>
         <p v-if="done" role="status" class="text-sm">{{ t('settings.pricing.saved') }}</p>

@@ -2,11 +2,15 @@
 任务生成作业执行器
 """
 import os
+from pathlib import Path
+from uuid import uuid4
 
 import aiofiles
 
 from src.domain.models.task import TaskCreate, TaskGenerateRequest
 from src.prompt_utils import generate_criteria
+from src.services.ai_billing_service import operation_key
+from src.services.wallet_service import WalletError
 from src.services.ai_usage_service import usage_operation
 from src.services.web_session_service import ADMIN_USER_ID
 from src.services.scheduler_service import SchedulerService
@@ -48,13 +52,23 @@ def build_task_create(req: TaskGenerateRequest, criteria_file: str) -> TaskCreat
     )
 
 
+def owned_criteria_filename(owner_id: str, key: str) -> str:
+    return f"prompts/users/{owner_id}/{key}_criteria.txt"
+
+
 async def save_generated_criteria(output_filename: str, generated_criteria: str) -> None:
     if not generated_criteria or not generated_criteria.strip():
         raise RuntimeError("AI 未能生成分析标准，返回内容为空。")
 
-    os.makedirs("prompts", exist_ok=True)
-    async with aiofiles.open(output_filename, "w", encoding="utf-8") as file:
-        await file.write(generated_criteria)
+    output = Path(output_filename)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        async with aiofiles.open(temporary, "w", encoding="utf-8") as file:
+            await file.write(generated_criteria)
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 async def reload_scheduler(
@@ -82,7 +96,10 @@ async def run_ai_generation_job(
     scheduler_service: SchedulerService,
     generation_service: TaskGenerationService,
 ) -> None:
-    output_filename = build_criteria_filename(req.keyword)
+    owner_id = task_service.owner_id or ADMIN_USER_ID
+    paid = owner_id != ADMIN_USER_ID
+    key = operation_key("criteria_generation", job_id)
+    output_filename = owned_criteria_filename(owner_id, key) if paid else build_criteria_filename(req.keyword)
     try:
         await advance_job(
             generation_service,
@@ -95,15 +112,17 @@ async def run_ai_generation_job(
             await advance_job(generation_service, job_id, step_key, message)
 
         with usage_operation(
-            "criteria_generation", owner_id=task_service.owner_id or ADMIN_USER_ID, job_id=job_id,
+            "criteria_generation", owner_id=owner_id, job_id=job_id, operation_key=key,
         ) as journal:
-            generated_criteria = await generate_criteria(
-                user_description=req.description or "",
-                reference_file_path="prompts/macbook_criteria.txt",
-                progress_callback=report_progress,
-            )
-            if generated_criteria:
-                journal.accept()
+            generated_criteria = journal.replay()
+            if generated_criteria is None:
+                generated_criteria = await generate_criteria(
+                    user_description=req.description or "",
+                    reference_file_path="prompts/macbook_criteria.txt",
+                    progress_callback=report_progress,
+                )
+                if generated_criteria and generated_criteria.strip():
+                    journal.accept(generated_criteria)
 
         await advance_job(
             generation_service,
@@ -119,10 +138,14 @@ async def run_ai_generation_job(
             "task",
             "分析标准已生成，正在创建任务记录。",
         )
-        task = await task_service.create_task(build_task_create(req, output_filename))
+        task = await task_service.create_task(build_task_create(req, output_filename), generation_job_id=job_id if paid else None)
+        if not paid:
+            journal.link_task(task.id)
         await reload_scheduler(task_service, scheduler_service)
         await generation_service.complete(job_id, task, f"任务“{req.task_name}”创建完成。")
+    except WalletError as exc:
+        await generation_service.fail(job_id, str(exc), error_code=exc.code)
     except Exception as exc:
-        if os.path.exists(output_filename):
+        if not paid and os.path.exists(output_filename):
             os.remove(output_filename)
-        await generation_service.fail(job_id, f"AI 任务生成失败: {exc}")
+        await generation_service.fail(job_id, "AI 任务生成失败。" if paid else f"AI 任务生成失败: {exc}")

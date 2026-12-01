@@ -65,6 +65,9 @@ class SqliteTaskRepository(TaskRepository):
     async def save(self, task: Task) -> Task:
         return await asyncio.to_thread(self._save_sync, task)
 
+    async def save_generated(self, task: Task, job_id: str) -> Task:
+        return await asyncio.to_thread(self._save_sync, task, generation_job_id=job_id)
+
     async def delete(self, task_id: int) -> bool:
         return await asyncio.to_thread(self._delete_sync, task_id)
 
@@ -89,13 +92,28 @@ class SqliteTaskRepository(TaskRepository):
     async def update(self, task: Task) -> Task:
         return await asyncio.to_thread(self._save_sync, task, update_only=True)
 
-    def _save_sync(self, task: Task, *, update_only: bool = False) -> Task:
+    def _save_sync(self, task: Task, *, update_only: bool = False, generation_job_id: str | None = None) -> Task:
         bootstrap_sqlite_storage(
             self.db_path,
             legacy_config_file=self.legacy_config_file,
         )
         with sqlite_connection(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if generation_job_id:
+                job = conn.execute(
+                    "SELECT task_id FROM paid_generation_jobs WHERE id = ? AND owner_id = ?",
+                    (generation_job_id, task.owner_id),
+                ).fetchone()
+                if job is None:
+                    raise ValueError("找不到对应的需求生成作业。")
+                if job["task_id"] is not None:
+                    existing = conn.execute(
+                        "SELECT * FROM tasks WHERE id = ? AND owner_id = ?",
+                        (job["task_id"], task.owner_id),
+                    ).fetchone()
+                    if existing is None:
+                        raise ValueError("生成的任务已删除。")
+                    return _row_to_task(existing)
             task_id = task.id
             if update_only and not conn.execute(
                 "SELECT 1 FROM tasks WHERE id = ? AND owner_id = ?", (task_id, task.owner_id)
@@ -124,6 +142,14 @@ class SqliteTaskRepository(TaskRepository):
                 """,
                 payload,
             )
+            if generation_job_id:
+                conn.execute(
+                    "UPDATE paid_generation_jobs SET task_id = ? WHERE id = ?", (task_id, generation_job_id),
+                )
+                conn.execute(
+                    "UPDATE ai_operations SET task_id = ? WHERE owner_id = ? AND job_id = ?",
+                    (task_id, task.owner_id, generation_job_id),
+                )
             conn.commit()
         return task.model_copy(update={"id": task_id})
 

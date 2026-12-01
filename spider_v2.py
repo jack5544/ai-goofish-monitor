@@ -10,7 +10,43 @@ import re
 from src.config import STATE_FILE
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.scraper import scrape_xianyu
+from src.services.task_run_service import RUN_HEARTBEAT_SECONDS, finish_run, new_run, renew_run, start_run
 from src.services.web_session_service import ADMIN_USER_ID
+
+
+async def run_tracked_scrape(task_config, debug_limit, run_id=None):
+    task_id = task_config.get("id")
+    if task_id is None:
+        return await scrape_xianyu(task_config=task_config, debug_limit=debug_limit)
+    owner = task_config.get("owner_id") or ADMIN_USER_ID
+    run_id = run_id or new_run(owner, task_id)
+    if not run_id or not start_run(run_id, owner, task_id):
+        raise ValueError("任务运行标识无效或已经使用。")
+    task_config["billing_run_id"] = run_id
+    collection = asyncio.create_task(scrape_xianyu(task_config=task_config, debug_limit=debug_limit))
+
+    async def heartbeat():
+        while not collection.done():
+            await asyncio.sleep(RUN_HEARTBEAT_SECONDS)
+            if not renew_run(run_id):
+                collection.cancel()
+                return
+
+    watch = asyncio.create_task(heartbeat())
+    try:
+        processed = await collection
+    except asyncio.CancelledError:
+        finish_run(run_id, "interrupted", "worker_interrupted")
+        raise
+    except Exception:
+        finish_run(run_id, "failed", "worker_failed")
+        raise
+    finally:
+        watch.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watch
+    finish_run(run_id, "completed", items=processed)
+    return processed
 
 
 async def main():
@@ -33,7 +69,10 @@ async def main():
     parser.add_argument("--config", type=str, help="指定任务配置文件路径（传入时优先读取 JSON）")
     parser.add_argument("--task-name", type=str, help="只运行指定名称的单个任务 (用于定时任务调度)")
     parser.add_argument("--task-id", type=int, help="由控制台按稳定任务 ID 启动")
+    parser.add_argument("--run-id", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.run_id is not None and args.task_id is None:
+        parser.error("--run-id requires --task-id")
     if args.task_id is not None and (args.config or args.task_name):
         parser.error("--task-id cannot be combined with --config or --task-name")
 
@@ -51,8 +90,6 @@ async def main():
             task = await repository.find_by_id(args.task_id)
             if task is None or not task.enabled:
                 sys.exit("任务不存在或已禁用。")
-            if task.owner_id != ADMIN_USER_ID and (task.decision_mode == "ai" or task.visual_filter_enabled):
-                sys.exit("用户 AI 计费尚未启用。")
             tasks_config = [task.model_dump()]
         else:
             tasks_config = [
@@ -207,7 +244,7 @@ async def main():
     tasks = []
     for task_conf in active_task_configs:
         print(f"-> 任务 '{task_conf['task_name']}' 已加入执行队列。")
-        tasks.append(asyncio.create_task(scrape_xianyu(task_config=task_conf, debug_limit=args.debug_limit)))
+        tasks.append(asyncio.create_task(run_tracked_scrape(task_conf, args.debug_limit, args.run_id)))
 
     async def _shutdown_watcher():
         await stop_event.wait()

@@ -2,11 +2,11 @@ import { http } from '@/lib/http'
 
 export type FundingKind = 'recharge' | 'gift' | 'compensation' | 'correction'
 export type WalletEntry = {
-  id: string; kind: FundingKind | 'registration_gift'; amount: string; balance_after: string
+  id: string; kind: FundingKind | 'registration_gift' | 'ai_charge'; amount: string; balance_after: string
   created_at: string; reversed_entry_id: string | null; receipt?: string; reason?: string
 }
 export type Wallet = {
-  balance: string; version: number; registration_gift: 'granted' | 'exhausted' | 'not_applicable'
+  balance: string; available: string; held: string; pending: string; version: number; registration_gift: 'granted' | 'exhausted' | 'not_applicable'
   entries: WalletEntry[]
 }
 export type WalletUser = { id: string; email: string; verified_at: string; balance: string }

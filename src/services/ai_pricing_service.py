@@ -74,6 +74,7 @@ class RateCard:
     multiplier_bps: int
     actor: str
     created_at: str
+    input_token_bound: int | None = None
 
     def exact_micro_cost(self, usage: Usage, *, had_images=False) -> Decimal | None:
         """Rates for tokens are yuan per million, so each token contributes that many micro-yuan."""
@@ -103,7 +104,7 @@ class AIPricingService:
     def __init__(self, db_path: str | None = None):
         self.db_path = db_path
 
-    def save(self, base_url, model, actor, *, input_rate, output_rate, cached_rate=None, image_rate=None):
+    def save(self, base_url, model, actor, *, input_rate, output_rate, cached_rate=None, image_rate=None, input_token_bound=None):
         key, host = provider_identity(base_url)
         model = model.strip()
         if not model or len(model) > 160:
@@ -111,6 +112,8 @@ class AIPricingService:
         rates = tuple(map(normalize_rate, (input_rate, output_rate, cached_rate, image_rate)))
         if rates[0] is None or rates[1] is None:
             raise ValueError("请填写输入和输出费率。")
+        if input_token_bound is not None and (type(input_token_bound) is not int or not 0 < input_token_bound <= 10**12):
+            raise ValueError("请填写已核对的供应商输入 Token 上界。")
         with sqlite_connection(self.db_path) as conn:
             init_schema(conn)
             row_id = conn.execute(
@@ -119,9 +122,11 @@ class AIPricingService:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (key, host, model, *rates, MULTIPLIER_BPS, actor, datetime.now(timezone.utc).isoformat()),
             ).lastrowid
+            if input_token_bound is not None:
+                conn.execute("INSERT INTO ai_price_bounds VALUES (?, ?)", (row_id, input_token_bound))
             row = conn.execute("SELECT * FROM ai_price_versions WHERE id = ?", (row_id,)).fetchone()
             conn.commit()
-            return RateCard(**dict(row))
+            return RateCard(**dict(row), input_token_bound=input_token_bound)
 
     def active(self, base_url: str, model: str) -> RateCard | None:
         try:
@@ -131,7 +136,9 @@ class AIPricingService:
         with sqlite_connection(self.db_path) as conn:
             init_schema(conn)
             row = conn.execute(
-                "SELECT * FROM ai_price_versions WHERE provider_key = ? AND model = ? ORDER BY id DESC LIMIT 1",
+                """SELECT p.*, b.input_token_bound FROM ai_price_versions p
+                   LEFT JOIN ai_price_bounds b ON b.price_version_id = p.id
+                   WHERE p.provider_key = ? AND p.model = ? ORDER BY p.id DESC LIMIT 1""",
                 (key, model.strip()),
             ).fetchone()
             return RateCard(**dict(row)) if row else None

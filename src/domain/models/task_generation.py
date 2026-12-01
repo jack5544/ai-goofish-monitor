@@ -32,3 +32,4 @@ class TaskGenerationJob(BaseModel):
     steps: List[TaskGenerationStep] = Field(default_factory=list)
     task: Optional[Task] = None
     error: Optional[str] = None
+    error_code: Optional[str] = None

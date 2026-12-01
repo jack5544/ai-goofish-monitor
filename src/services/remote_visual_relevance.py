@@ -42,8 +42,8 @@ class RemoteVisualProvider:
         candidate, _ = image_content(Path(candidate_image_path))
         prompt = (
             f"前 {len(references)} 张是目标款参考图，最后一张是候选商品主图。"
-            "对比鞋型、配色分布和标志位置。不要把鞋底氧化、光照或拍摄角度当作不同配色的证据。"
-            "只有看得见明确的款式或配色冲突才返回 mismatch。展示图、混款、关键特征不可见时返回 uncertain。"
+            "比对款式、结构、配色分布和标志位置。考虑光照、磨损和拍摄角度对外观的影响。"
+            "有清晰的款式、结构或配色差异时返回 mismatch。展示图、混款、关键特征不可见时返回 uncertain。"
             "仅返回 JSON：label 为 match、mismatch 或 uncertain，reason 为简短中文视觉依据。"
             "只判断款式相关性，不判断真假或成色。"
         )
@@ -67,5 +67,6 @@ class RemoteVisualProvider:
                 model_version=response.model or self.model,
                 reference_hashes=tuple(f"sha256:{digest}" for _, digest in references),
             )
-            journal.accept()
+            if not journal.paid:
+                journal.accept()
             return judgment
