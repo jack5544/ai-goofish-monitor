@@ -95,3 +95,40 @@ def test_cli_runs_keyword_mode_without_prompt_files(tmp_path, load_json_fixture,
     assert len(captured) == 1
     assert captured[0]["decision_mode"] == "keyword"
     assert captured[0]["ai_prompt_text"] == ""
+
+
+def test_cli_task_id_selects_the_correct_owner_for_same_name(tmp_path, monkeypatch):
+    from src.domain.models.task import TaskCreate
+    from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
+    from src.services.task_service import TaskService
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "tasks.sqlite3"))
+    state = tmp_path / "state.json"
+    state.write_text("{}", encoding="utf-8")
+    observed = []
+
+    fake_scraper = types.ModuleType("src.scraper")
+
+    async def capture(task_config, debug_limit):
+        observed.append((task_config["owner_id"], task_config["id"]))
+        return 0
+
+    fake_scraper.scrape_xianyu = capture
+    monkeypatch.setitem(sys.modules, "src.scraper", fake_scraper)
+    monkeypatch.delitem(sys.modules, "spider_v2", raising=False)
+    spider = importlib.import_module("spider_v2")
+    monkeypatch.setattr(spider, "STATE_FILE", str(state))
+
+    async def run():
+        service = TaskService(SqliteTaskRepository(legacy_config_file=None))
+        payload = TaskCreate(
+            task_name="Shared", keyword="camera", decision_mode="keyword", keyword_rules=["camera"],
+        )
+        await service.for_owner("user-a").create_task(payload)
+        target = await service.for_owner("user-b").create_task(payload)
+        monkeypatch.setattr(sys, "argv", ["spider_v2.py", "--task-id", str(target.id)])
+        await spider.main()
+        assert observed == [("user-b", target.id)]
+
+    asyncio.run(run())

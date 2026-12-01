@@ -59,7 +59,7 @@ async def reload_scheduler(
     task_service: TaskService,
     scheduler_service: SchedulerService,
 ) -> None:
-    tasks = await task_service.get_all_tasks()
+    tasks = await task_service.get_schedulable_tasks()
     await scheduler_service.reload_jobs(tasks)
 
 

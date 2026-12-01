@@ -75,7 +75,9 @@ def test_session_endpoint_requires_server_side_session(auth_context):
     response = client.get("/auth/session")
 
     assert response.status_code == 200
-    assert response.json() == {"authenticated": True, "username": "admin"}
+    assert response.json() == {
+        "authenticated": True, "username": "admin", "user_id": "administrator", "role": "admin",
+    }
 
 
 def test_logout_revokes_session(auth_context):
@@ -109,9 +111,8 @@ def test_prefixed_csrf_cookie_alone_is_not_enough(auth_context):
     client, service = auth_context
     login(client)
     session_id = client.cookies.get(SESSION_COOKIE_NAME)
-    csrf = client.cookies.get(CSRF_COOKIE_NAME)
-
-    # 模拟仅伪造浏览器 cookie：服务端没有该会话，仍然拒绝。
+    # 仅发送伪造值，避免 httpx 保留原有域名下的同名登录 cookie。
+    client.cookies.clear()
     client.cookies.set(SESSION_COOKIE_NAME, "forged-session")
     client.cookies.set(CSRF_COOKIE_NAME, "forged-csrf")
 

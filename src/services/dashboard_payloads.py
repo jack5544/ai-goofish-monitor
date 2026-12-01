@@ -227,6 +227,8 @@ def _build_scan_activity(
 async def summarize_result_file(
     filename: str,
     task_lookup: dict[str, Task],
+    *,
+    task: Task | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], datetime | None]:
     metrics = await load_result_summary(filename)
     if not metrics:
@@ -235,7 +237,7 @@ async def summarize_result_file(
     latest_record = metrics["latest_record"]
     latest_crawl_time = parse_timestamp(metrics["latest_crawl_time"])
     keyword = str((latest_record or {}).get("搜索关键字") or "") or normalize_keyword_from_filename(filename)
-    task = _resolve_task(task_lookup, latest_record, keyword)
+    task = task or _resolve_task(task_lookup, latest_record, keyword)
     task_name = task.task_name if task else str((latest_record or {}).get("任务名称") or keyword)
     summary = build_empty_summary(task) if task else _build_fallback_summary(task_name, keyword)
 

@@ -246,12 +246,39 @@ def _apply_pragmas(conn: sqlite3.Connection) -> None:
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     for statement in SCHEMA_STATEMENTS:
         conn.execute(statement)
     _migrate_result_items_status(conn)
     _migrate_watch_observations_media(conn)
     _migrate_tasks_visual_relevance(conn)
+    _migrate_platform_identity(conn)
     conn.commit()
+
+
+def _migrate_platform_identity(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS platform_users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            verified_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS email_verifications (
+            email TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            issued_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        )"""
+    )
+    if 'user_id' not in {row[1] for row in conn.execute('PRAGMA table_info(web_sessions)')}:
+        conn.execute('ALTER TABLE web_sessions ADD COLUMN user_id TEXT')
+    if 'owner_id' not in {row[1] for row in conn.execute('PRAGMA table_info(tasks)')}:
+        conn.execute("ALTER TABLE tasks ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'administrator'")
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_id, id)')
 
 
 def _migrate_tasks_visual_relevance(conn: sqlite3.Connection) -> None:

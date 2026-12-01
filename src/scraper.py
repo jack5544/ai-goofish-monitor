@@ -47,7 +47,7 @@ from src.utils import (
 from src.rotation import RotationPool, load_state_files, parse_proxy_pool, RotationItem
 from src.failure_guard import FailureGuard
 from src.services.account_strategy_service import resolve_account_runtime_plan
-from src.infrastructure.persistence.storage_names import build_result_filename
+from src.infrastructure.persistence.storage_names import build_result_filename, task_storage_key
 from src.services.item_analysis_dispatcher import (
     ItemAnalysisDispatcher,
     ItemAnalysisJob,
@@ -57,7 +57,9 @@ from src.services.price_history_service import (
     load_price_snapshots,
     record_market_snapshots,
 )
-from src.services.result_storage_service import load_processed_link_keys
+from src.services.result_storage_service import (
+    load_processed_item_ids, load_processed_link_keys, normalize_search_item_id,
+)
 from src.services.seller_profile_cache import SellerProfileCache
 from src.services.search_pagination import (
     advance_search_page,
@@ -149,8 +151,8 @@ def _format_failure_reason(reason: str, limit: int = 500) -> str:
     return cleaned[: limit - 3] + "..."
 
 
-async def _notify_task_failure(
-    task_config: dict, reason: str, *, cookie_path: Optional[str]
+async def _record_task_failure(
+    task_config: dict, reason: str, *, cookie_path: Optional[str], task_key: str, notify_admin: bool,
 ) -> None:
     task_name = task_config.get("task_name", "未命名任务")
     keyword = task_config.get("keyword", "")
@@ -166,13 +168,13 @@ async def _notify_task_failure(
     )
 
     guard_result = FAILURE_GUARD.record_failure(
-        task_name,
+        task_key,
         formatted_reason,
         cookie_path=cookie_path,
         min_failures_to_pause=1 if pause_immediately else None,
     )
 
-    if not guard_result.get("should_notify"):
+    if not notify_admin or not guard_result.get("should_notify"):
         print(
             f"[FailureGuard] 任务 '{task_name}' 失败计数 {guard_result.get('consecutive_failures')}/{FAILURE_GUARD.threshold}，暂不通知。"
         )
@@ -509,6 +511,12 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     根据单个任务配置，异步爬取闲鱼商品数据，并对每个新发现的商品进行实时的、独立的AI分析和通知。
     """
     keyword = task_config["keyword"]
+    storage_key = task_storage_key(keyword, task_config.get("owner_id"), task_config.get("id"))
+    is_user_task = task_config.get("owner_id") not in (None, "administrator")
+
+    async def notify_for_task(item, reason):
+        if not is_user_task:
+            await send_ntfy_notification(item, reason)
     max_pages = task_config.get("max_pages", 1)
     personal_only = task_config.get("personal_only", False)
     min_price = task_config.get("min_price")
@@ -529,10 +537,11 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     processed_links = set()
     history_run_id = datetime.now().strftime("%Y%m%d%H%M%S")
     history_seen_item_ids: set[str] = set()
-    historical_snapshots = load_price_snapshots(keyword)
-    result_filename = build_result_filename(keyword)
-    processed_links = load_processed_link_keys(keyword)
-    if processed_links:
+    historical_snapshots = load_price_snapshots(storage_key)
+    result_filename = build_result_filename(storage_key)
+    processed_links = load_processed_link_keys(storage_key) if not is_user_task else set()
+    processed_ids = load_processed_item_ids(storage_key) if is_user_task else set()
+    if processed_links or processed_ids:
         print(f"LOG: 发现已存在结果集 {result_filename}，已加载 {len(processed_links)} 个历史商品用于去重。")
     else:
         print(f"LOG: 结果集 {result_filename} 当前为空，将写入新记录。")
@@ -654,10 +663,12 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                     str(user_id),
                     lambda seller_key: scrape_user_profile(context, seller_key),
                 ),
-                image_downloader=download_all_images,
+                image_downloader=lambda item_id, urls, name: download_all_images(
+                    item_id, urls, storage_key if is_user_task else name
+                ),
                 ai_analyzer=get_ai_analysis,
-                notifier=send_ntfy_notification,
-                saver=save_to_jsonl,
+                notifier=notify_for_task,
+                saver=lambda record, _: save_to_jsonl(record, storage_key),
             )
 
             # 增强反检测脚本（模拟真实移动设备）
@@ -997,7 +1008,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         break
                     historical_snapshots.extend(
                         record_market_snapshots(
-                            keyword=keyword,
+                            keyword=storage_key,
                             task_name=task_config.get("task_name", "Untitled Task"),
                             items=basic_items,
                             run_id=history_run_id,
@@ -1016,7 +1027,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                             break
 
                         unique_key = get_link_unique_key(item_data["商品链接"])
-                        if unique_key in processed_links:
+                        item_id = normalize_search_item_id(item_data.get("商品ID"))
+                        if is_user_task and not item_id:
+                            continue
+                        if item_id in processed_ids or unique_key in processed_links:
                             log_time(
                                 f"[页内进度 {i}/{total_items_on_page}] 商品 '{item_data['商品标题'][:20]}...' 已存在，跳过。"
                             )
@@ -1157,7 +1171,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                     )
                                 )
 
-                                processed_links.add(unique_key)
+                                if is_user_task:
+                                    processed_ids.add(item_id)
+                                else:
+                                    processed_links.add(unique_key)
                                 processed_item_count += 1
                                 log_time(
                                     f"商品已提交后台分析。累计处理 {processed_item_count} 个新商品。"
@@ -1242,7 +1259,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     last_state_path: Optional[str] = None
 
     # If this task is already in a paused state, skip immediately.
-    task_name_for_guard = task_config.get("task_name", "未命名任务")
+    task_name_for_guard = storage_key if is_user_task else task_config.get("task_name", "未命名任务")
     pause_cookie_path = None
     if (
         isinstance(task_config.get("account_state_file"), str)
@@ -1259,7 +1276,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
         print(
             f"[FailureGuard] 任务 '{task_name_for_guard}' 已暂停重试 (连续失败 {decision.consecutive_failures}/{FAILURE_GUARD.threshold})"
         )
-        if decision.should_notify:
+        if decision.should_notify and not is_user_task:
             try:
                 await send_ntfy_notification(
                     {
@@ -1276,7 +1293,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             except Exception as e:
                 print(f"发送任务暂停通知失败: {e}")
 
-        cleanup_task_images(task_config.get("task_name", "default"))
+        cleanup_task_images(storage_key if is_user_task else task_config.get("task_name", "default"))
         return 0
 
     for attempt in range(1, attempt_limit + 1):
@@ -1339,9 +1356,12 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 print("将尝试轮换账号/IP 后重试...")
 
     if last_error:
-        await _notify_task_failure(task_config, last_error, cookie_path=last_state_path)
+        await _record_task_failure(
+            task_config, last_error, cookie_path=last_state_path,
+            task_key=task_name_for_guard, notify_admin=not is_user_task,
+        )
 
     # 清理任务图片目录
-    cleanup_task_images(task_config.get("task_name", "default"))
+    cleanup_task_images(storage_key if is_user_task else task_config.get("task_name", "default"))
 
     return processed_item_count

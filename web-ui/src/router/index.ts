@@ -32,7 +32,7 @@ const routes = [
         path: 'accounts',
         name: 'Accounts',
         component: () => import('@/views/AccountsView.vue'),
-        meta: { titleKey: 'routes.accounts', requiresAuth: true },
+        meta: { titleKey: 'routes.accounts', requiresAuth: true, requiresAdmin: true },
       },
       {
         path: 'results',
@@ -44,19 +44,19 @@ const routes = [
         path: 'library',
         name: 'SelectionLibrary',
         component: () => import('@/views/SelectionLibraryView.vue'),
-        meta: { titleKey: 'routes.library', requiresAuth: true },
+        meta: { titleKey: 'routes.library', requiresAuth: true, requiresAdmin: true },
       },
       {
         path: 'logs',
         name: 'Logs',
         component: () => import('@/views/LogsView.vue'),
-        meta: { titleKey: 'routes.logs', requiresAuth: true },
+        meta: { titleKey: 'routes.logs', requiresAuth: true, requiresAdmin: true },
       },
       {
         path: 'settings',
         name: 'Settings',
         component: () => import('@/views/SettingsView.vue'),
-        meta: { titleKey: 'routes.settings', requiresAuth: true },
+        meta: { titleKey: 'routes.settings', requiresAuth: true, requiresAdmin: true },
       },
     ],
   },
@@ -83,13 +83,14 @@ function updateDocumentTitle() {
 
 // 路由守卫以服务端会话为准：localStorage 标记只决定 UI，不参与授权。
 router.beforeEach(async (to) => {
-  const { ensureSessionChecked } = useAuth()
+  const { ensureSessionChecked, isAdmin } = useAuth()
 
   if (to.meta.requiresAuth) {
     const verified = await ensureSessionChecked()
     if (!verified) {
       return { name: 'Login', query: { redirect: to.fullPath } }
     }
+    if (to.meta.requiresAdmin && !isAdmin.value) return { name: 'Tasks' }
     return true
   }
 

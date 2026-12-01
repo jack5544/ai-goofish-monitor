@@ -15,6 +15,7 @@ from typing import Callable
 from src.infrastructure.persistence.sqlite_connection import init_schema, sqlite_connection
 
 
+ADMIN_USER_ID = "administrator"
 DEFAULT_SESSION_TTL_SECONDS = 12 * 60 * 60
 SESSION_COOKIE_NAME = "xy_web_session"
 CSRF_COOKIE_NAME = "xy_csrf"
@@ -39,6 +40,7 @@ def _as_utc(value: datetime) -> datetime:
 @dataclass(frozen=True)
 class CreatedWebSession:
     session_id: str
+    user_id: str
     csrf_token: str
     username: str
     created_at: datetime
@@ -47,11 +49,16 @@ class CreatedWebSession:
 
 @dataclass(frozen=True)
 class WebSessionRecord:
+    user_id: str
     username: str
     csrf_hash: str
     created_at: datetime
     expires_at: datetime
     revoked_at: datetime | None
+
+    @property
+    def is_admin(self) -> bool:
+        return self.user_id == ADMIN_USER_ID
 
 
 class WebSessionService:
@@ -74,6 +81,7 @@ class WebSessionService:
         self,
         username: str,
         *,
+        user_id: str = ADMIN_USER_ID,
         ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS,
         now: datetime | None = None,
     ) -> CreatedWebSession:
@@ -87,11 +95,12 @@ class WebSessionService:
             conn.execute(
                 """
                 INSERT INTO web_sessions (
-                    session_hash, username, csrf_hash, created_at, expires_at, revoked_at
-                ) VALUES (?, ?, ?, ?, ?, NULL)
+                    session_hash, user_id, username, csrf_hash, created_at, expires_at, revoked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL)
                 """,
                 (
                     hash_secret(session_id),
+                    user_id,
                     username,
                     hash_secret(csrf_token),
                     created_at.isoformat(),
@@ -102,6 +111,7 @@ class WebSessionService:
 
         return CreatedWebSession(
             session_id=session_id,
+            user_id=user_id,
             csrf_token=csrf_token,
             username=username,
             created_at=created_at,
@@ -121,11 +131,13 @@ class WebSessionService:
         with sqlite_connection(self._db_path) as conn:
             row = conn.execute(
                 """
-                SELECT username, csrf_hash, created_at, expires_at, revoked_at
+                SELECT user_id, username, csrf_hash, created_at, expires_at, revoked_at
                 FROM web_sessions
-                WHERE session_hash = ?
+                WHERE session_hash = ? AND (
+                    user_id = ? OR user_id IN (SELECT id FROM platform_users)
+                )
                 """,
-                (hash_secret(session_id),),
+                (hash_secret(session_id), ADMIN_USER_ID),
             ).fetchone()
         if row is None:
             return None
@@ -139,6 +151,7 @@ class WebSessionService:
         if revoked_at is not None or expires_at <= current:
             return None
         return WebSessionRecord(
+            user_id=str(row["user_id"]),
             username=str(row["username"]),
             csrf_hash=str(row["csrf_hash"]),
             created_at=datetime.fromisoformat(str(row["created_at"])),

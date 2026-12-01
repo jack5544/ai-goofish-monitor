@@ -6,7 +6,7 @@ from typing import Optional, Tuple, List
 import aiofiles
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
-from src.api.dependencies import get_task_service
+from src.api.dependencies import get_scoped_task_service
 from src.services.task_service import TaskService
 from src.utils import resolve_task_log_path
 
@@ -56,7 +56,7 @@ async def _read_tail_lines(
 async def get_logs(
     from_pos: int = 0,
     task_id: Optional[int] = Query(default=None, ge=0),
-    task_service: TaskService = Depends(get_task_service),
+    task_service: TaskService = Depends(get_scoped_task_service),
 ):
     """获取日志内容（增量读取）"""
     if task_id is None:
@@ -106,7 +106,7 @@ async def get_logs_tail(
     task_id: Optional[int] = Query(default=None, ge=0),
     offset_lines: int = Query(default=0, ge=0),
     limit_lines: int = Query(default=50, ge=1, le=1000),
-    task_service: TaskService = Depends(get_task_service),
+    task_service: TaskService = Depends(get_scoped_task_service),
 ):
     """获取日志尾部内容（按行分页）"""
     if task_id is None:
@@ -164,7 +164,7 @@ async def get_logs_tail(
 @router.delete("", response_model=dict)
 async def clear_logs(
     task_id: Optional[int] = Query(default=None, ge=0),
-    task_service: TaskService = Depends(get_task_service),
+    task_service: TaskService = Depends(get_scoped_task_service),
 ):
     """清空日志文件"""
     if task_id is None:

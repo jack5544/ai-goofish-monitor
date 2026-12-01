@@ -38,6 +38,13 @@ def find_task_by_name_sync(task_name: str) -> Task | None:
     return _row_to_task(row) if row else None
 
 
+def find_task_by_id_sync(task_id: int) -> Task | None:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _row_to_task(row) if row else None
+
+
 class SqliteTaskRepository(TaskRepository):
     """基于 SQLite 的任务仓储"""
 
@@ -79,27 +86,35 @@ class SqliteTaskRepository(TaskRepository):
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _row_to_task(row) if row else None
 
-    def _save_sync(self, task: Task) -> Task:
+    async def update(self, task: Task) -> Task:
+        return await asyncio.to_thread(self._save_sync, task, update_only=True)
+
+    def _save_sync(self, task: Task, *, update_only: bool = False) -> Task:
         bootstrap_sqlite_storage(
             self.db_path,
             legacy_config_file=self.legacy_config_file,
         )
         with sqlite_connection(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             task_id = task.id
+            if update_only and not conn.execute(
+                "SELECT 1 FROM tasks WHERE id = ? AND owner_id = ?", (task_id, task.owner_id)
+            ).fetchone():
+                raise ValueError(f"任务 {task_id} 不存在")
             if task_id is None:
                 task_id = self._next_task_id(conn)
             payload = self._task_values(task.model_copy(update={"id": task_id}))
             conn.execute(
                 """
                 INSERT OR REPLACE INTO tasks (
-                    id, task_name, enabled, keyword, description, analyze_images,
+                    id, owner_id, task_name, enabled, keyword, description, analyze_images,
                     max_pages, personal_only, min_price, max_price, cron,
                     ai_prompt_base_file, ai_prompt_criteria_file, account_state_file,
                     account_strategy, free_shipping, new_publish_option, region,
                     decision_mode, keyword_rules_json, visual_filter_enabled,
                     visual_reference_images_json, visual_similarity_threshold, is_running
                 ) VALUES (
-                    :id, :task_name, :enabled, :keyword, :description, :analyze_images,
+                    :id, :owner_id, :task_name, :enabled, :keyword, :description, :analyze_images,
                     :max_pages, :personal_only, :min_price, :max_price, :cron,
                     :ai_prompt_base_file, :ai_prompt_criteria_file, :account_state_file,
                     :account_strategy, :free_shipping, :new_publish_option, :region,
@@ -124,7 +139,13 @@ class SqliteTaskRepository(TaskRepository):
 
     def _next_task_id(self, conn) -> int:
         row = conn.execute("SELECT COALESCE(MAX(id), -1) AS max_id FROM tasks").fetchone()
-        return int(row["max_id"]) + 1
+        sequence = conn.execute("SELECT value FROM app_metadata WHERE key = 'last_task_id'").fetchone()
+        task_id = max(row["max_id"], int(sequence["value"]) if sequence else -1) + 1
+        conn.execute(
+            "INSERT OR REPLACE INTO app_metadata (key, value) VALUES ('last_task_id', ?)",
+            (str(task_id),),
+        )
+        return task_id
 
     def _task_values(self, task: Task) -> dict:
         values = task.model_dump()

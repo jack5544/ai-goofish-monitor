@@ -121,3 +121,10 @@ def test_repository_adds_table_to_existing_database(tmp_path):
         names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "legacy_marker" in names
     assert "watch_targets" in names
+
+def test_legacy_watchlist_rejects_member_result_namespace(tmp_path):
+    service, repository = make_service(tmp_path)
+    with pytest.raises(WatchTargetError) as caught:
+        asyncio.run(service.add_from_result("__owner_member_task_42_full_data.jsonl", "1001"))
+    assert caught.value.status_code == 422
+    assert not repository.list_all()
