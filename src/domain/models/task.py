@@ -104,6 +104,13 @@ def _normalize_price_value(value):
     return value
 
 
+def _normalize_reference_images(value) -> List[str]:
+    images = _normalize_keyword_values(value)
+    if len(images) > 5:
+        raise ValueError("视觉参考图最多 5 张。")
+    return images
+
+
 class Task(BaseModel):
     """任务实体"""
 
@@ -129,6 +136,9 @@ class Task(BaseModel):
     region: Optional[str] = None
     decision_mode: Literal["ai", "keyword"] = "ai"
     keyword_rules: List[str] = Field(default_factory=list)
+    visual_filter_enabled: bool = False
+    visual_reference_images: List[str] = Field(default_factory=list)
+    visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     is_running: bool = False
 
     @model_validator(mode="before")
@@ -140,6 +150,11 @@ class Task(BaseModel):
     @classmethod
     def normalize_keyword_rules(cls, value):
         return _normalize_keyword_values(value)
+
+    @field_validator("visual_reference_images", mode="before")
+    @classmethod
+    def normalize_visual_reference_images(cls, value):
+        return _normalize_reference_images(value)
 
     def can_start(self) -> bool:
         """检查任务是否可以启动"""
@@ -179,6 +194,9 @@ class TaskCreate(BaseModel):
     region: Optional[str] = None
     decision_mode: Literal["ai", "keyword"] = "ai"
     keyword_rules: List[str] = Field(default_factory=list)
+    visual_filter_enabled: bool = False
+    visual_reference_images: List[str] = Field(default_factory=list)
+    visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
 
     @model_validator(mode="before")
     @classmethod
@@ -209,6 +227,11 @@ class TaskCreate(BaseModel):
     @classmethod
     def normalize_keyword_rules(cls, value):
         return _normalize_keyword_values(value)
+
+    @field_validator("visual_reference_images", mode="before")
+    @classmethod
+    def normalize_visual_reference_images(cls, value):
+        return _normalize_reference_images(value)
 
     @model_validator(mode="after")
     def validate_decision_mode_payload(self):
@@ -246,6 +269,9 @@ class TaskUpdate(BaseModel):
     region: Optional[str] = None
     decision_mode: Optional[Literal["ai", "keyword"]] = None
     keyword_rules: Optional[List[str]] = None
+    visual_filter_enabled: Optional[bool] = None
+    visual_reference_images: Optional[List[str]] = None
+    visual_similarity_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     is_running: Optional[bool] = None
 
     @model_validator(mode="before")
@@ -277,6 +303,11 @@ class TaskUpdate(BaseModel):
     @classmethod
     def normalize_keyword_rules(cls, value):
         return _normalize_keyword_values(value)
+
+    @field_validator("visual_reference_images", mode="before")
+    @classmethod
+    def normalize_visual_reference_images(cls, value):
+        return None if value is None else _normalize_reference_images(value)
 
     @model_validator(mode="after")
     def validate_partial_keyword_payload(self):
@@ -310,6 +341,9 @@ class TaskGenerateRequest(BaseModel):
     region: Optional[str] = None
     decision_mode: Literal["ai", "keyword"] = "ai"
     keyword_rules: List[str] = Field(default_factory=list)
+    visual_filter_enabled: bool = False
+    visual_reference_images: List[str] = Field(default_factory=list)
+    visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
 
     @model_validator(mode="before")
     @classmethod
@@ -345,6 +379,11 @@ class TaskGenerateRequest(BaseModel):
     @classmethod
     def normalize_keyword_rules(cls, value):
         return _normalize_keyword_values(value)
+
+    @field_validator("visual_reference_images", mode="before")
+    @classmethod
+    def normalize_visual_reference_images(cls, value):
+        return _normalize_reference_images(value)
 
     @model_validator(mode="after")
     def validate_decision_mode_payload(self):

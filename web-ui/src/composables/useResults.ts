@@ -299,6 +299,8 @@ export function useResults() {
     results,
     insights,
     totalItems,
+    page,
+    limit,
     filters,
     isLoading,
     error,

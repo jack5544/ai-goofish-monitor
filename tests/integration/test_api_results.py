@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from src.api.routes import results
 from src.services.price_history_service import record_market_snapshots
+from src.services.selection_bridge_service import display_fingerprint
 
 
 def _write_jsonl(path, records):
@@ -186,6 +187,20 @@ def test_results_insights_and_export_csv(tmp_path, monkeypatch):
     assert list_resp.status_code == 200
     items = list_resp.json()["items"]
     assert items[0]["price_insight"]["observation_count"] >= 1
+    # 选品预览依赖服务端下发的展示指纹，必须与桥接服务同一算法。
+    demo_one = next(item for item in items if item["商品信息"]["商品ID"] == "1001")
+    assert demo_one["_display_fingerprint"] == display_fingerprint(
+        "1001",
+        "Demo One",
+        "¥950",
+        "https://www.goofish.com/item?id=1001",
+    )
+    assert demo_one["_display_fingerprint"] != display_fingerprint(
+        "1001",
+        "Demo One",
+        "¥951",
+        "https://www.goofish.com/item?id=1001",
+    )
 
     export_resp = client.get(
         "/api/results/demo_full_data.jsonl/export",

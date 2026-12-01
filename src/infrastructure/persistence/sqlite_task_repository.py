@@ -21,6 +21,10 @@ def _row_to_task(row) -> Task:
     payload["free_shipping"] = bool(payload["free_shipping"])
     payload["is_running"] = bool(payload["is_running"])
     payload["keyword_rules"] = json.loads(payload.pop("keyword_rules_json") or "[]")
+    payload["visual_filter_enabled"] = bool(payload["visual_filter_enabled"])
+    payload["visual_reference_images"] = json.loads(
+        payload.pop("visual_reference_images_json") or "[]"
+    )
     return Task(**payload)
 
 
@@ -92,13 +96,15 @@ class SqliteTaskRepository(TaskRepository):
                     max_pages, personal_only, min_price, max_price, cron,
                     ai_prompt_base_file, ai_prompt_criteria_file, account_state_file,
                     account_strategy, free_shipping, new_publish_option, region,
-                    decision_mode, keyword_rules_json, is_running
+                    decision_mode, keyword_rules_json, visual_filter_enabled,
+                    visual_reference_images_json, visual_similarity_threshold, is_running
                 ) VALUES (
                     :id, :task_name, :enabled, :keyword, :description, :analyze_images,
                     :max_pages, :personal_only, :min_price, :max_price, :cron,
                     :ai_prompt_base_file, :ai_prompt_criteria_file, :account_state_file,
                     :account_strategy, :free_shipping, :new_publish_option, :region,
-                    :decision_mode, :keyword_rules_json, :is_running
+                    :decision_mode, :keyword_rules_json, :visual_filter_enabled,
+                    :visual_reference_images_json, :visual_similarity_threshold, :is_running
                 )
                 """,
                 payload,
@@ -128,5 +134,10 @@ class SqliteTaskRepository(TaskRepository):
         values["free_shipping"] = int(task.free_shipping)
         values["is_running"] = int(task.is_running)
         values["keyword_rules_json"] = json.dumps(task.keyword_rules or [], ensure_ascii=False)
+        values["visual_filter_enabled"] = int(task.visual_filter_enabled)
+        values["visual_reference_images_json"] = json.dumps(
+            task.visual_reference_images or [], ensure_ascii=False
+        )
         values.pop("keyword_rules", None)
+        values.pop("visual_reference_images", None)
         return values

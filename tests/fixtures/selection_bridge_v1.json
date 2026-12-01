@@ -1,0 +1,193 @@
+{
+  "schema_version": "selection-bridge.v1",
+  "adapter_schema_version": "goofish-console-v1",
+  "source_instance_id": "console-golden-01",
+  "source_timezone": "Asia/Shanghai",
+  "image_ref_limit": 5,
+  "records": [
+    {
+      "name": "single_price_ai_recommended",
+      "result_set": "sony a7m4_full_data.jsonl",
+      "source": {
+        "爬取时间": "2026-01-01T10:00:00",
+        "任务名称": "Sony A7M4",
+        "搜索关键字": "sony a7m4",
+        "商品信息": {
+          "商品ID": "1001",
+          "商品标题": "Sony A7M4 机身 成色95新",
+          "当前售价": "¥10000",
+          "商品链接": "https://www.goofish.com/item?id=1001&spm=a21ybx.home.feeds.1",
+          "商品图片列表": [
+            "https://img.example/a7m4-1.jpg",
+            "https://img.example/a7m4-2.jpg",
+            "https://img.example/a7m4-1.jpg"
+          ]
+        },
+        "ai_analysis": {
+          "analysis_source": "ai",
+          "is_recommended": true,
+          "keyword_hit_count": 2,
+          "reason": "成色描述清晰，价格低于同成色均价。"
+        }
+      },
+      "expected": {
+        "bridge_record": {
+          "adapter_schema_version": "goofish-console-v1",
+          "item_id": "1001",
+          "link": "https://www.goofish.com/item?id=1001",
+          "link_issue": null,
+          "title": "Sony A7M4 机身 成色95新",
+          "price_raw": "¥10000",
+          "price_kind": "single",
+          "price_amount": "10000",
+          "currency": "CNY",
+          "source_observed_at": "2026-01-01T02:00:00+00:00",
+          "source_observed_at_raw": "2026-01-01T10:00:00",
+          "source_timezone_basis": "Asia/Shanghai",
+          "source_keyword": "sony a7m4",
+          "source_task": "Sony A7M4",
+          "result_set": "sony a7m4_full_data.jsonl",
+          "image_refs": [
+            "https://img.example/a7m4-1.jpg",
+            "https://img.example/a7m4-2.jpg"
+          ],
+          "row_key": "7ea4fe225d0dba41f5bc9467f66ea366c2acaece38ab32a62b710e91d47b76f9",
+          "fact_hash": "7a13a8ec1cabb39755976b6d77f03d9d4fe86c69d538b4d0fbf004b2fcd0522c",
+          "external_analysis": {
+            "recommended": true,
+            "analysis_source": "ai",
+            "keyword_hit_count": 2,
+            "reason": "成色描述清晰，价格低于同成色均价。"
+          }
+        },
+        "fact_hash": "7a13a8ec1cabb39755976b6d77f03d9d4fe86c69d538b4d0fbf004b2fcd0522c",
+        "row_key": "7ea4fe225d0dba41f5bc9467f66ea366c2acaece38ab32a62b710e91d47b76f9",
+        "display_fingerprint": "022dd29e656cc782c06a9a2b0cab0fbb84d29212bdecf5d9cf431b2e5f91eeb4",
+        "global_source_key": [
+          "console-golden-01",
+          "sony a7m4_full_data.jsonl",
+          "1001",
+          "2026-01-01T02:00:00+00:00",
+          "7a13a8ec1cabb39755976b6d77f03d9d4fe86c69d538b4d0fbf004b2fcd0522c",
+          "goofish-console-v1"
+        ]
+      }
+    },
+    {
+      "name": "range_price_embedded_offset",
+      "result_set": "switch oled_full_data.jsonl",
+      "source": {
+        "爬取时间": "2026-01-01T02:03:04+00:00",
+        "任务名称": "Switch OLED",
+        "搜索关键字": "switch oled",
+        "商品信息": {
+          "商品ID": "2002",
+          "商品标题": "Nintendo Switch OLED 白色",
+          "当前售价": "¥1500-¥1800",
+          "商品链接": "https://www.goofish.com/item?id=2002",
+          "商品图片列表": [
+            "https://img.example/switch-1.jpg"
+          ]
+        },
+        "ai_analysis": {
+          "analysis_source": "keyword",
+          "is_recommended": true,
+          "keyword_hit_count": 4,
+          "reason": "命中 4 个关键词"
+        }
+      },
+      "expected": {
+        "bridge_record": {
+          "adapter_schema_version": "goofish-console-v1",
+          "item_id": "2002",
+          "link": "https://www.goofish.com/item?id=2002",
+          "link_issue": null,
+          "title": "Nintendo Switch OLED 白色",
+          "price_raw": "¥1500-¥1800",
+          "price_kind": "range",
+          "price_amount": null,
+          "currency": "CNY",
+          "source_observed_at": "2026-01-01T02:03:04+00:00",
+          "source_observed_at_raw": "2026-01-01T02:03:04+00:00",
+          "source_timezone_basis": "embedded_offset",
+          "source_keyword": "switch oled",
+          "source_task": "Switch OLED",
+          "result_set": "switch oled_full_data.jsonl",
+          "image_refs": [
+            "https://img.example/switch-1.jpg"
+          ],
+          "row_key": "909882f94f3d439edf538ed4df4b7c6a869a56a4bf8fead3d43eee25b8c45b22",
+          "fact_hash": "7cc697d3b76b8a0d1b0a90eacb260f3c48ce0174d09f45b0490459758abec98f",
+          "external_analysis": {
+            "recommended": true,
+            "analysis_source": "keyword",
+            "keyword_hit_count": 4,
+            "reason": "命中 4 个关键词"
+          }
+        },
+        "fact_hash": "7cc697d3b76b8a0d1b0a90eacb260f3c48ce0174d09f45b0490459758abec98f",
+        "row_key": "909882f94f3d439edf538ed4df4b7c6a869a56a4bf8fead3d43eee25b8c45b22",
+        "display_fingerprint": "61aaeda835032785830461a980c6385a852613d3aef9816bc9642a653514c610",
+        "global_source_key": [
+          "console-golden-01",
+          "switch oled_full_data.jsonl",
+          "2002",
+          "2026-01-01T02:03:04+00:00",
+          "7cc697d3b76b8a0d1b0a90eacb260f3c48ce0174d09f45b0490459758abec98f",
+          "goofish-console-v1"
+        ]
+      }
+    },
+    {
+      "name": "missing_time_and_mismatched_link",
+      "result_set": "camera_full_data.jsonl",
+      "source": {
+        "爬取时间": "",
+        "任务名称": "相机",
+        "搜索关键字": "camera",
+        "商品信息": {
+          "商品ID": "3003",
+          "商品标题": "复古相机 面议",
+          "当前售价": "面议",
+          "商品链接": "https://www.goofish.com/item?id=9999",
+          "商品图片列表": []
+        },
+        "ai_analysis": {}
+      },
+      "expected": {
+        "bridge_record": {
+          "adapter_schema_version": "goofish-console-v1",
+          "item_id": "3003",
+          "link": null,
+          "link_issue": "item_link_mismatch",
+          "title": "复古相机 面议",
+          "price_raw": "面议",
+          "price_kind": "unknown",
+          "price_amount": null,
+          "currency": "CNY",
+          "source_observed_at": null,
+          "source_observed_at_raw": null,
+          "source_timezone_basis": null,
+          "source_keyword": "camera",
+          "source_task": "相机",
+          "result_set": "camera_full_data.jsonl",
+          "image_refs": [],
+          "row_key": "c59c75709b43fb185ef58f309fbef2e3013bb183b6355b6e6d05ce43908e35b7",
+          "fact_hash": "3826c145f114dda4de9dada919272d60763acbed55a8a07b1edf209b9303db63",
+          "external_analysis": null
+        },
+        "fact_hash": "3826c145f114dda4de9dada919272d60763acbed55a8a07b1edf209b9303db63",
+        "row_key": "c59c75709b43fb185ef58f309fbef2e3013bb183b6355b6e6d05ce43908e35b7",
+        "display_fingerprint": "eff3f0f155fe5dbb6a205f84fbfd0a3a2794b0eece180b5f111061fbf99904ad",
+        "global_source_key": [
+          "console-golden-01",
+          "camera_full_data.jsonl",
+          "3003",
+          null,
+          "3826c145f114dda4de9dada919272d60763acbed55a8a07b1edf209b9303db63",
+          "goofish-console-v1"
+        ]
+      }
+    }
+  ]
+}

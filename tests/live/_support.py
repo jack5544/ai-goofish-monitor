@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -99,15 +100,25 @@ def build_ai_test_payload(runtime_env: dict[str, str]) -> dict[str, str]:
     return payload
 
 
+def _looks_like_storage_state(path: Path) -> bool:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(payload, dict) and isinstance(payload.get("cookies"), list)
+
+
 def resolve_account_source(repo_root: Path) -> Path:
     configured = os.getenv("LIVE_TEST_ACCOUNT_STATE_FILE")
     if configured:
         return Path(configured).expanduser().resolve()
     state_dir = repo_root / "state"
-    candidates = sorted(state_dir.glob("*.json"))
+    candidates = [
+        path for path in sorted(state_dir.glob("*.json")) if _looks_like_storage_state(path)
+    ]
     if not candidates:
         raise FileNotFoundError(
-            "LIVE_TEST_ACCOUNT_STATE_FILE 未设置，且 state/ 下没有可用 JSON 登录态文件。"
+            "LIVE_TEST_ACCOUNT_STATE_FILE 未设置，且 state/ 下没有可用的 Playwright storage_state 文件。"
         )
     return candidates[0]
 

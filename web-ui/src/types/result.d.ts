@@ -105,4 +105,6 @@ export interface ResultItem {
   _effective_hidden?: boolean;
   _hidden_reason?: 'manual' | 'rule' | 'expired' | null;
   _matched_blacklist_keywords?: string[];
+  /** 服务端按 canonical 规则计算的展示指纹，用于选品预览重验。 */
+  _display_fingerprint?: string;
 }

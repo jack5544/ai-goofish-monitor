@@ -43,6 +43,9 @@ SCHEMA_STATEMENTS = (
         region TEXT,
         decision_mode TEXT NOT NULL,
         keyword_rules_json TEXT NOT NULL,
+        visual_filter_enabled INTEGER NOT NULL DEFAULT 0,
+        visual_reference_images_json TEXT NOT NULL DEFAULT '[]',
+        visual_similarity_threshold REAL NOT NULL DEFAULT 0.75,
         is_running INTEGER NOT NULL
     )
     """,
@@ -97,6 +100,109 @@ SCHEMA_STATEMENTS = (
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS watch_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        source_status TEXT NOT NULL,
+        title TEXT,
+        price_raw TEXT,
+        price_amount REAL,
+        link TEXT NOT NULL,
+        image_urls_json TEXT NOT NULL,
+        seller_json TEXT NOT NULL,
+        description TEXT,
+        want_count INTEGER,
+        browse_count INTEGER,
+        publish_time TEXT,
+        fact_hash TEXT NOT NULL,
+        raw_json TEXT NOT NULL,
+        delivery_state TEXT NOT NULL DEFAULT 'pending',
+        error_code TEXT,
+        remote_observation_id INTEGER,
+        media_enqueued INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(space_id, item_id, fact_hash)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_watch_observations_space_fetched
+    ON watch_observations(space_id, fetched_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_watch_observations_delivery
+    ON watch_observations(delivery_state, id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_watch_observations_item
+    ON watch_observations(item_id, fetched_at DESC)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS watch_targets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        source_item_id TEXT NOT NULL,
+        link TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'tracking'
+            CHECK(status IN ('tracking', 'paused')),
+        tracking_interval_hours INTEGER NOT NULL DEFAULT 2
+            CHECK(tracking_interval_hours >= 1),
+        source_result_filename TEXT,
+        created_source TEXT NOT NULL DEFAULT 'result_page',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(space_id, source_item_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_watch_targets_status
+    ON watch_targets(status, id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_watch_targets_item
+    ON watch_targets(source_item_id, id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS watch_media_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL,
+        product_id INTEGER NOT NULL,
+        observation_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        source_url TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        asset_id INTEGER,
+        content_hash TEXT,
+        error_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(space_id, product_id, observation_id, position)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_watch_media_status
+    ON watch_media_items(status, id)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS web_sessions (
+        session_hash TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        csrf_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_web_sessions_expires
+    ON web_sessions(expires_at)
+    """,
     "CREATE INDEX IF NOT EXISTS idx_tasks_name ON tasks(task_name)",
     """
     CREATE INDEX IF NOT EXISTS idx_results_filename_crawl
@@ -143,7 +249,22 @@ def init_schema(conn: sqlite3.Connection) -> None:
     for statement in SCHEMA_STATEMENTS:
         conn.execute(statement)
     _migrate_result_items_status(conn)
+    _migrate_watch_observations_media(conn)
+    _migrate_tasks_visual_relevance(conn)
     conn.commit()
+
+
+def _migrate_tasks_visual_relevance(conn: sqlite3.Connection) -> None:
+    """为已有任务表补充 S6a 本地视觉过滤配置。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    additions = {
+        "visual_filter_enabled": "INTEGER NOT NULL DEFAULT 0",
+        "visual_reference_images_json": "TEXT NOT NULL DEFAULT '[]'",
+        "visual_similarity_threshold": "REAL NOT NULL DEFAULT 0.75",
+    }
+    for name, declaration in additions.items():
+        if name not in cols:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {declaration}")
 
 
 def _migrate_result_items_status(conn: sqlite3.Connection) -> None:
@@ -164,6 +285,34 @@ def _migrate_result_items_status(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_results_filename_status_crawl"
         " ON result_items(result_filename, status, crawl_time DESC)"
+    )
+
+
+def _migrate_watch_observations_media(conn: sqlite3.Connection) -> None:
+    """为已有库补充 S3b1 媒体交接列（仅执行一次）。"""
+    row = conn.execute(
+        "SELECT value FROM app_metadata WHERE key = 'migration:watch_observations_media'"
+    ).fetchone()
+    if row is not None:
+        return
+    cols = [
+        r[1]
+        for r in conn.execute("PRAGMA table_info(watch_observations)").fetchall()
+    ]
+    if "remote_observation_id" not in cols:
+        conn.execute(
+            "ALTER TABLE watch_observations ADD COLUMN remote_observation_id INTEGER"
+        )
+    if "media_enqueued" not in cols:
+        conn.execute(
+            "ALTER TABLE watch_observations ADD COLUMN media_enqueued INTEGER NOT NULL DEFAULT 0"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_watch_observations_media"
+        " ON watch_observations(media_enqueued, delivery_state, id)"
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO app_metadata(key, value) VALUES ('migration:watch_observations_media', 'done')"
     )
 
 

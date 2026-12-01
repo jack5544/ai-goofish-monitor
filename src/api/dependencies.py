@@ -2,13 +2,20 @@
 FastAPI 依赖注入
 提供服务实例的创建和管理
 """
-from fastapi import Depends
+from fastapi import Depends, HTTPException, Request
 from src.services.task_service import TaskService
 from src.services.notification_service import NotificationService, build_notification_service
 from src.services.ai_service import AIAnalysisService
 from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
 from src.services.task_generation_service import TaskGenerationService
+from src.services.web_session_service import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
+    SESSION_COOKIE_NAME,
+    WebSessionRecord,
+    WebSessionService,
+)
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.infrastructure.external.ai_client import AIClient
 
@@ -17,6 +24,7 @@ from src.infrastructure.external.ai_client import AIClient
 _process_service_instance = None
 _scheduler_service_instance = None
 _task_generation_service_instance = None
+_web_session_service_instance = None
 
 
 def set_process_service(service: ProcessService):
@@ -35,6 +43,62 @@ def set_task_generation_service(service: TaskGenerationService):
     """设置全局 TaskGenerationService 实例"""
     global _task_generation_service_instance
     _task_generation_service_instance = service
+
+
+def set_web_session_service(service: WebSessionService | None):
+    """设置全局 WebSessionService 实例（测试可覆盖）。"""
+    global _web_session_service_instance
+    _web_session_service_instance = service
+
+
+def get_web_session_service() -> WebSessionService:
+    """获取服务端会话服务实例。"""
+    global _web_session_service_instance
+    if _web_session_service_instance is None:
+        _web_session_service_instance = WebSessionService()
+    return _web_session_service_instance
+
+
+def require_web_session(
+    request: Request,
+    session_service: WebSessionService = Depends(get_web_session_service),
+) -> WebSessionRecord:
+    """校验服务端会话；仅凭 localStorage 的登录标记不能通过。"""
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    record = session_service.validate_session(session_id)
+    if record is None:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "unauthorized", "message": "登录状态无效或已过期"},
+        )
+    return record
+
+
+def require_csrf(
+    request: Request,
+    session: WebSessionRecord = Depends(require_web_session),
+    session_service: WebSessionService = Depends(get_web_session_service),
+) -> WebSessionRecord:
+    """写操作必须同时通过 session 绑定 CSRF 与双提交 cookie 校验。"""
+    header_token = request.headers.get(CSRF_HEADER_NAME)
+    cookie_token = request.cookies.get(CSRF_COOKIE_NAME)
+    if (
+        not header_token
+        or not cookie_token
+        or not secrets_compare(header_token, cookie_token)
+        or not session_service.verify_csrf(session, header_token)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "csrf_failed", "message": "CSRF 校验失败"},
+        )
+    return session
+
+
+def secrets_compare(left: str, right: str) -> bool:
+    import hmac
+
+    return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
 # 服务依赖注入

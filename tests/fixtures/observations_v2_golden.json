@@ -1,0 +1,48 @@
+{
+  "request": {
+    "schema_version": "observations.v2",
+    "observations": [
+      {
+        "source": "console_watchlist",
+        "product_id": 10,
+        "source_item_id": "1001",
+        "link": "https://www.goofish.com/item?id=1001",
+        "observed_at": "2026-11-09T10:00:00+08:00",
+        "fact_hash": "ab12cd34ef56ab78cd90ef12ab34cd56ef78ab90cd12ef34ab56cd78ef90ab12",
+        "payload": {
+          "title": "Sony A7M4",
+          "price_raw": "¥10000",
+          "price_amount": 10000.0,
+          "source_status": "active",
+          "image_urls": [
+            "https://img.example/1.jpg"
+          ],
+          "seller": {
+            "seller_id": "seller-1"
+          },
+          "description": "body only",
+          "want_count": 3,
+          "browse_count": 100,
+          "publish_time": null
+        },
+        "quality": {},
+        "complete": true
+      }
+    ]
+  },
+  "response": {
+    "schema_version": "observations.v2",
+    "space_id": 1,
+    "accepted": 1,
+    "created": 1,
+    "replayed": 0,
+    "results": [
+      {
+        "index": 0,
+        "product_id": 10,
+        "observation_id": 99,
+        "created": true
+      }
+    ]
+  }
+}

@@ -97,6 +97,38 @@ def test_generate_request_enables_image_analysis_by_default():
     assert req.analyze_images is True
 
 
+def test_visual_relevance_defaults_off_and_normalizes_reference_images():
+    req = TaskGenerateRequest(
+        task_name="奥运喷",
+        keyword="奥运喷",
+        description="",
+        decision_mode="keyword",
+        keyword_rules=["奥运喷"],
+        visual_reference_images=[" refs/side.webp ", "refs/side.webp", "refs/top.webp"],
+    )
+
+    assert req.visual_filter_enabled is False
+    assert req.visual_reference_images == ["refs/side.webp", "refs/top.webp"]
+    assert req.visual_similarity_threshold == 0.75
+
+
+def test_visual_relevance_rejects_more_than_five_reference_images():
+    try:
+        TaskGenerateRequest(
+            task_name="奥运喷",
+            keyword="奥运喷",
+            description="",
+            decision_mode="keyword",
+            keyword_rules=["奥运喷"],
+            visual_reference_images=[f"refs/{index}.webp" for index in range(6)],
+        )
+    except ValueError as exc:
+        assert "最多 5 张" in str(exc)
+        return
+
+    raise AssertionError("视觉参考图应限制为最多 5 张")
+
+
 def test_generate_request_infers_fixed_account_strategy_from_state_file():
     req = TaskGenerateRequest(
         task_name="Sony A7M4",

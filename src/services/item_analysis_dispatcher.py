@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
 from src.keyword_rule_engine import build_search_text, evaluate_keyword_rules
+from src.services.visual_relevance import VisualRelevanceProvider, decide_visual_relevance
 
 
 SellerLoader = Callable[[str], Awaitable[dict]]
@@ -30,6 +31,9 @@ class ItemAnalysisJob:
     seller_id: Optional[str]
     zhima_credit_text: Optional[str]
     registration_duration_text: str
+    visual_filter_enabled: bool = False
+    visual_reference_images: tuple[str, ...] = ()
+    visual_similarity_threshold: float = 0.75
 
 
 class ItemAnalysisDispatcher:
@@ -45,6 +49,7 @@ class ItemAnalysisDispatcher:
         ai_analyzer: AIAnalyzer,
         notifier: Notifier,
         saver: Saver,
+        visual_relevance_provider: VisualRelevanceProvider | None = None,
     ) -> None:
         self._semaphore = asyncio.Semaphore(max(1, concurrency))
         self._skip_ai_analysis = skip_ai_analysis
@@ -53,6 +58,7 @@ class ItemAnalysisDispatcher:
         self._ai_analyzer = ai_analyzer
         self._notifier = notifier
         self._saver = saver
+        self._visual_relevance_provider = visual_relevance_provider
         self._tasks: set[asyncio.Task] = set()
         self.completed_count = 0
 
@@ -74,6 +80,7 @@ class ItemAnalysisDispatcher:
         item_data = record.get("商品信息", {}) or {}
         record["卖家信息"] = await self._load_seller_info(job)
         record["ai_analysis"] = await self._build_analysis_result(job, record)
+        await self._apply_visual_relevance(job, record)
         if await self._saver(record, job.keyword):
             self.completed_count += 1
         await self._notify_if_recommended(item_data, record["ai_analysis"])
@@ -96,6 +103,62 @@ class ItemAnalysisDispatcher:
         if self._skip_ai_analysis:
             return self._build_skip_ai_result()
         return await self._run_ai_analysis(job, record)
+
+    async def _apply_visual_relevance(self, job: ItemAnalysisJob, record: dict) -> None:
+        if not job.visual_filter_enabled:
+            return
+        analysis = record["ai_analysis"]
+        text_matched = bool(analysis.get("is_recommended"))
+        if not job.visual_reference_images or self._visual_relevance_provider is None:
+            analysis["visual_relevance"] = decide_visual_relevance(
+                None,
+                threshold=job.visual_similarity_threshold,
+                text_matched=text_matched,
+                not_scored_reason=(
+                    "reference_images_missing"
+                    if not job.visual_reference_images
+                    else "model_not_installed"
+                ),
+            )
+            return
+
+        image_paths: list[str] = []
+        try:
+            item_data = record.get("商品信息", {}) or {}
+            image_urls = item_data.get("商品图片列表", []) or []
+            if not image_urls:
+                raise ValueError("candidate_image_missing")
+            image_paths = await self._image_downloader(
+                str(item_data.get("商品ID") or "unknown"),
+                image_urls[:1],
+                job.task_name,
+            )
+            if not image_paths:
+                raise ValueError("candidate_image_download_failed")
+            score = await self._visual_relevance_provider.score(
+                reference_image_paths=job.visual_reference_images,
+                candidate_image_path=image_paths[0],
+            )
+            visual = decide_visual_relevance(
+                score,
+                threshold=job.visual_similarity_threshold,
+                text_matched=text_matched,
+            )
+        except Exception as exc:
+            visual = decide_visual_relevance(
+                None,
+                threshold=job.visual_similarity_threshold,
+                text_matched=text_matched,
+                not_scored_reason=type(exc).__name__,
+            )
+        finally:
+            self._cleanup_images(image_paths)
+
+        analysis["visual_relevance"] = visual
+        if visual["decision"] == "keep":
+            analysis["is_recommended"] = True
+        elif visual["decision"] == "exclude":
+            analysis["is_recommended"] = False
 
     def _build_keyword_result(self, job: ItemAnalysisJob, record: dict) -> dict:
         search_text = build_search_text(record)

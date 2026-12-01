@@ -40,6 +40,9 @@ def build_task_create(req: TaskGenerateRequest, criteria_file: str) -> TaskCreat
         region=req.region,
         decision_mode=req.decision_mode or "ai",
         keyword_rules=req.keyword_rules,
+        visual_filter_enabled=req.visual_filter_enabled,
+        visual_reference_images=req.visual_reference_images,
+        visual_similarity_threshold=req.visual_similarity_threshold,
     )
 
 

@@ -1,42 +1,64 @@
 import { ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
 import { wsService } from '@/services/websocket'
 
-// Global State
+// localStorage 仅作为 UI 提示；真正的授权来自服务端 HttpOnly 会话 cookie。
 const username = ref<string | null>(localStorage.getItem('auth_username'))
 const isLoggedIn = ref(localStorage.getItem('auth_logged_in') === 'true')
+let sessionProbe: Promise<boolean> | null = null
+
+function setAuthenticated(user: string) {
+  username.value = user
+  isLoggedIn.value = true
+
+  localStorage.setItem('auth_username', user)
+  localStorage.setItem('auth_logged_in', 'true')
+
+  wsService.start()
+}
+
+function clearAuthState(redirect = true) {
+  username.value = null
+  isLoggedIn.value = false
+  sessionProbe = null
+  localStorage.removeItem('auth_username')
+  localStorage.removeItem('auth_logged_in')
+
+  wsService.stop()
+
+  if (!redirect) return
+  if (window.location.pathname !== '/login') {
+    window.location.assign('/login')
+  }
+}
 
 export function useAuth() {
-  const router = useRouter()
-
   const isAuthenticated = computed(() => isLoggedIn.value)
 
-  function setAuthenticated(user: string) {
-    username.value = user
-    isLoggedIn.value = true
-
-    localStorage.setItem('auth_username', user)
-    localStorage.setItem('auth_logged_in', 'true')
-
-    // 启动 WebSocket 连接
-    wsService.start()
-  }
-
-  function logout() {
-    username.value = null
-    isLoggedIn.value = false
-    localStorage.removeItem('auth_username')
-    localStorage.removeItem('auth_logged_in')
-
-    // 停止 WebSocket 连接
-    wsService.stop()
-
-    // Redirect to login if using router
-    if (router) {
-      router.push('/login')
-    } else {
-      window.location.href = '/login'
-    }
+  /**
+   * 向服务端确认会话是否真实有效。登录标记只决定是否值得探测。
+   * 结果在本次页面生命周期内缓存，直到登录/退出/401。
+   */
+  function ensureSessionChecked(force = false): Promise<boolean> {
+    if (sessionProbe && !force) return sessionProbe
+    sessionProbe = (async () => {
+      try {
+        const response = await fetch('/auth/session', {
+          headers: { Accept: 'application/json' },
+          credentials: 'same-origin',
+        })
+        if (!response.ok) {
+          clearAuthState(false)
+          return false
+        }
+        const data = (await response.json()) as { username?: string }
+        setAuthenticated(data.username || 'admin')
+        return true
+      } catch {
+        clearAuthState(false)
+        return false
+      }
+    })()
+    return sessionProbe
   }
 
   async function login(user: string, pass: string): Promise<boolean> {
@@ -45,26 +67,42 @@ export function useAuth() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
         },
+        credentials: 'same-origin',
         body: JSON.stringify({ username: user, password: pass }),
       })
 
-      if (response.ok) {
-        setAuthenticated(user)
-        return true
-      } else {
-        return false
-      }
+      if (!response.ok) return false
+
+      const data = (await response.json()) as { username?: string }
+      setAuthenticated(data.username || user)
+      sessionProbe = Promise.resolve(true)
+      return true
     } catch (e) {
       console.error('Login error', e)
       return false
     }
   }
 
+  async function logout() {
+    try {
+      await fetch('/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      })
+    } catch {
+      /* 网络失败也要清空本地提示并回到登录页 */
+    }
+    clearAuthState(true)
+  }
+
   return {
     username,
     isAuthenticated,
     login,
-    logout
+    logout,
+    ensureSessionChecked,
+    clearAuthState,
   }
 }

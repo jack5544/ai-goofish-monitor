@@ -1151,6 +1151,9 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         seller_id=str(user_id) if user_id else None,
                                         zhima_credit_text=zhima_credit_text,
                                         registration_duration_text=registration_duration_text,
+                                        visual_filter_enabled=bool(task_config.get("visual_filter_enabled", False)),
+                                        visual_reference_images=tuple(task_config.get("visual_reference_images") or []),
+                                        visual_similarity_threshold=float(task_config.get("visual_similarity_threshold", 0.75)),
                                     )
                                 )
 

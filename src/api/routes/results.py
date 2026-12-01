@@ -26,6 +26,7 @@ from src.services.result_storage_service import (
     save_result_blacklist_keywords,
     update_item_status,
 )
+from src.services.selection_bridge_service import display_fingerprint
 
 
 router = APIRouter(prefix="/api/results", tags=["results"])
@@ -117,6 +118,14 @@ async def get_result_file_content(
     if total_items <= 0 and not await result_file_exists(filename):
         raise HTTPException(status_code=404, detail="结果文件未找到")
     paginated_results = enrich_records_with_price_insight(items, filename)
+    for item in paginated_results:
+        product = item.get("商品信息") or {}
+        item["_display_fingerprint"] = display_fingerprint(
+            product.get("商品ID") or "",
+            product.get("商品标题") or "",
+            product.get("当前售价") or "",
+            product.get("商品链接") or "",
+        )
 
     return {
         "total_items": total_items,

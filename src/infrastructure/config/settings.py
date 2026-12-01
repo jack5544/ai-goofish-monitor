@@ -9,7 +9,7 @@ except ImportError:
     from pydantic import BaseSettings
     _USING_PYDANTIC_SETTINGS = False
 from pydantic import Field
-from typing import Optional
+from typing import Literal, Optional
 import os
 
 DEFAULT_TELEGRAM_API_BASE_URL = "https://api.telegram.org"
@@ -28,6 +28,7 @@ if _USING_PYDANTIC_SETTINGS:
             env_file_encoding="utf-8",
             extra="ignore",
             protected_namespaces=(),
+            populate_by_name=True,
         )
 else:
     class _EnvSettings(BaseSettings):
@@ -36,6 +37,7 @@ else:
             env_file_encoding = "utf-8"
             extra = "ignore"
             protected_namespaces = ()
+            populate_by_name = True
 
 
 class AISettings(_EnvSettings):
@@ -98,11 +100,99 @@ class ScraperSettings(_EnvSettings):
     state_file: str = _env_field("xianyu_state.json", "STATE_FILE")
 
 
+class SelectionBridgeSettings(_EnvSettings):
+    """8010 监控台到自研选品系统的受限桥接配置。"""
+
+    enabled: bool = _env_field(False, "SELECTION_BRIDGE_ENABLED")
+    # S4：控制台选品库/成色报告只读入口。默认关闭；关闭时不访问自研只读接口。
+    library_enabled: bool = _env_field(False, "SELECTION_LIBRARY_ENABLED")
+    backend_base_url: str = _env_field("", "SELECTION_BRIDGE_BACKEND_BASE_URL")
+    source_instance_id: str = _env_field("", "SELECTION_BRIDGE_SOURCE_INSTANCE_ID")
+    service_token: Optional[str] = _env_field(None, "SELECTION_BRIDGE_SERVICE_TOKEN")
+    allowed_space_ids: str = _env_field("", "SELECTION_BRIDGE_ALLOWED_SPACE_IDS")
+    deep_link_origin: str = _env_field("", "SELECTION_BRIDGE_DEEP_LINK_ORIGIN")
+    source_timezone: str = _env_field("Asia/Shanghai", "SELECTION_BRIDGE_SOURCE_TIMEZONE")
+    connect_timeout_seconds: float = _env_field(3.0, "SELECTION_BRIDGE_CONNECT_TIMEOUT")
+    read_timeout_seconds: float = _env_field(10.0, "SELECTION_BRIDGE_READ_TIMEOUT")
+    total_timeout_seconds: float = _env_field(15.0, "SELECTION_BRIDGE_TOTAL_TIMEOUT")
+    max_rows: int = _env_field(100, "SELECTION_BRIDGE_MAX_ROWS", ge=1, le=100)
+    preview_ttl_minutes: int = _env_field(30, "SELECTION_BRIDGE_PREVIEW_TTL_MINUTES", ge=1)
+    image_ref_limit: int = _env_field(5, "SELECTION_BRIDGE_IMAGE_REF_LIMIT", ge=0)
+    response_body_limit_bytes: int = _env_field(
+        2 * 1024 * 1024, "SELECTION_BRIDGE_RESPONSE_BODY_LIMIT_BYTES", ge=1
+    )
+
+    def parse_allowed_space_ids(self) -> list[str]:
+        seen: list[str] = []
+        for raw in self.allowed_space_ids.split(","):
+            space_id = raw.strip()
+            if space_id and space_id not in seen:
+                seen.append(space_id)
+        return seen
+
+
+class WatchlistSettings(_EnvSettings):
+    """控制台按商品跟踪配置；默认关闭，开启前不产生任何抓取。"""
+
+    enabled: bool = _env_field(False, "WATCHLIST_ENABLED")
+    interval_minutes: int = _env_field(360, "WATCHLIST_INTERVAL_MINUTES", ge=1)
+    max_items: int = _env_field(20, "WATCHLIST_MAX_ITEMS", ge=1, le=100)
+    min_delay_seconds: float = _env_field(3.0, "WATCHLIST_MIN_DELAY_SECONDS", ge=0)
+    max_delay_seconds: float = _env_field(6.0, "WATCHLIST_MAX_DELAY_SECONDS", ge=0)
+    max_runtime_seconds: int = _env_field(900, "WATCHLIST_MAX_RUNTIME_SECONDS", ge=1)
+    failure_threshold: int = _env_field(3, "WATCHLIST_FAILURE_THRESHOLD", ge=1)
+    targets_file: str = _env_field("watch_targets.json", "WATCHLIST_TARGETS_FILE")
+    # 闲鱼当前拦截无头浏览器，真实抓取默认使用有头 Chromium（容器部署需虚拟显示）。
+    headless: bool = _env_field(False, "WATCHLIST_HEADLESS")
+
+    # S1b：跟踪清单来源。默认 local，开启 self_built 才读取 v2 只读接口。
+    source: Literal["local", "self_built"] = _env_field("local", "WATCHLIST_SOURCE")
+    backend_base_url: str = _env_field("", "WATCHLIST_BACKEND_BASE_URL")
+    service_token: str = _env_field("", "WATCHLIST_SERVICE_TOKEN")
+    space_ids: str = _env_field("", "WATCHLIST_SPACE_IDS")
+    max_targets: int = _env_field(100, "WATCHLIST_MAX_TARGETS", ge=1, le=500)
+    page_size: int = _env_field(20, "WATCHLIST_PAGE_SIZE", ge=1, le=100)
+    connect_timeout_seconds: float = _env_field(
+        3.0, "WATCHLIST_CONNECT_TIMEOUT", gt=0
+    )
+    read_timeout_seconds: float = _env_field(10.0, "WATCHLIST_READ_TIMEOUT", gt=0)
+    total_timeout_seconds: float = _env_field(15.0, "WATCHLIST_TOTAL_TIMEOUT", gt=0)
+
+    # S2a：观测回写 v2。默认关闭；启用前不产生任何自研写入。
+    writeback_enabled: bool = _env_field(False, "WATCHLIST_WRITEBACK_ENABLED")
+    writeback_batch_size: int = _env_field(
+        20, "WATCHLIST_WRITEBACK_BATCH_SIZE", ge=1, le=50
+    )
+
+    # S3b1：已回写观测的图片自动下载与媒体交接。默认关闭；开启前不产生图片外发。
+    media_writeback_enabled: bool = _env_field(False, "WATCHLIST_MEDIA_WRITEBACK_ENABLED")
+    media_max_items: int = _env_field(12, "WATCHLIST_MEDIA_MAX_ITEMS", ge=1, le=200)
+    media_max_attempts: int = _env_field(
+        3, "WATCHLIST_MEDIA_MAX_ATTEMPTS", ge=1, le=10
+    )
+    # 真实 alicdn 连续请求会返回 420：3 秒约 5 张后仍触发，默认放宽到 10 秒。
+    media_item_delay_seconds: float = _env_field(
+        10.0, "WATCHLIST_MEDIA_ITEM_DELAY_SECONDS", ge=0, le=60
+    )
+
+    # S3b2：控制台按 asset_id 的认证展示代理。默认关闭；关闭时不访问自研媒体。
+    media_proxy_enabled: bool = _env_field(False, "WATCHLIST_MEDIA_PROXY_ENABLED")
+
+    def parse_space_ids(self) -> list[str]:
+        seen: list[str] = []
+        for raw in self.space_ids.split(","):
+            space_id = raw.strip()
+            if space_id and space_id not in seen:
+                seen.append(space_id)
+        return seen
+
+
 class AppSettings(_EnvSettings):
     """应用主配置"""
     server_port: int = _env_field(8000, "SERVER_PORT")
     web_username: str = _env_field("admin", "WEB_USERNAME")
     web_password: str = _env_field("admin123", "WEB_PASSWORD")
+    web_session_ttl_hours: int = _env_field(12, "WEB_SESSION_TTL_HOURS", ge=1)
     task_log_retention_days: int = _env_field(7, "TASK_LOG_RETENTION_DAYS", ge=1)
 
     # 文件路径配置
@@ -129,7 +219,7 @@ def get_settings() -> AppSettings:
 
 def reload_settings() -> None:
     """重新加载全局配置实例"""
-    global _settings_instance, settings, ai_settings, notification_settings, scraper_settings
+    global _settings_instance, settings, ai_settings, notification_settings, scraper_settings, selection_bridge_settings, watchlist_settings
     from dotenv import load_dotenv
     from src.infrastructure.config.env_manager import env_manager
 
@@ -139,6 +229,8 @@ def reload_settings() -> None:
     ai_settings = AISettings()
     notification_settings = NotificationSettings()
     scraper_settings = ScraperSettings()
+    selection_bridge_settings = SelectionBridgeSettings()
+    watchlist_settings = WatchlistSettings()
 
 
 # 导出便捷访问的配置实例
@@ -146,3 +238,5 @@ settings = get_settings()
 ai_settings = AISettings()
 notification_settings = NotificationSettings()
 scraper_settings = ScraperSettings()
+selection_bridge_settings = SelectionBridgeSettings()
+watchlist_settings = WatchlistSettings()

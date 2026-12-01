@@ -2,6 +2,8 @@
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ResultItem } from '@/types/result.d.ts'
+import type { SelectionBusinessState } from '@/types/selection.d.ts'
+import type { WatchTargetStatusItem } from '@/types/watchlist.d.ts'
 import {
   Card,
   CardContent,
@@ -10,16 +12,37 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import Badge from '@/components/ui/badge/Badge.vue'
-import { ExternalLink, TrendingUp, TrendingDown, Info, User, Clock, CheckCircle2, XCircle, AlertCircle, EyeOff, Eye } from 'lucide-vue-next'
+import { Button } from '@/components/ui/button'
+import { ExternalLink, TrendingUp, TrendingDown, Info, User, Clock, CheckCircle2, XCircle, AlertCircle, EyeOff, Eye, Check, ShoppingBag, Loader2, Pause, Play, Radar } from 'lucide-vue-next'
 import { formatDateTime } from '@/i18n'
 
 interface Props {
   item: ResultItem
+  selectable?: boolean
+  selected?: boolean
+  businessState?: SelectionBusinessState | null
+  watchTarget?: WatchTargetStatusItem | null
+  watchPending?: boolean
+  watchError?: string | null
+  watchEnabled?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  selectable: false,
+  selected: false,
+  businessState: null,
+  watchTarget: null,
+  watchPending: false,
+  watchError: null,
+  watchEnabled: false,
+})
 const emit = defineEmits<{
   (e: 'toggle-block', item: ResultItem): void
+  (e: 'select', item: ResultItem): void
+  (e: 'quick-import', item: ResultItem): void
+  (e: 'track', item: ResultItem): void
+  (e: 'pause-track', item: ResultItem): void
+  (e: 'resume-track', item: ResultItem): void
 }>()
 const { t } = useI18n()
 
@@ -49,11 +72,25 @@ const hiddenLabel = computed(() => {
   return t('results.card.hidden')
 })
 
+const businessBadge = computed(() => {
+  const state = props.businessState
+  if (!state || state === 'none') return null
+  const styles: Record<Exclude<SelectionBusinessState, 'none'>, { label: string; className: string }> = {
+    candidate: { label: t('selection.status.candidate'), className: 'bg-amber-500/90 text-white border-none' },
+    tracking: { label: t('selection.status.tracking'), className: 'bg-emerald-500/90 text-white border-none' },
+    paused: { label: t('selection.status.paused'), className: 'bg-slate-500/90 text-white border-none' },
+    ignored: { label: t('selection.status.ignored'), className: 'bg-slate-400/90 text-white border-none' },
+    unknown: { label: t('selection.status.unknown'), className: 'bg-white/80 text-slate-600 border-none' },
+  }
+  return styles[state]
+})
+
 const expanded = ref(false)
+const localWatchStatus = computed(() => props.watchTarget?.status || 'none')
 </script>
 
 <template>
-  <Card class="group flex flex-col h-full border-none shadow-glass hover:shadow-card-hover transition-all duration-300 rounded-2xl overflow-hidden bg-white/80 backdrop-blur-sm" :class="{ 'opacity-50': isHidden }">
+  <Card class="group flex flex-col h-full border-none shadow-glass hover:shadow-card-hover transition-all duration-300 rounded-2xl overflow-hidden bg-white/80 backdrop-blur-sm" :class="{ 'opacity-50': isHidden, 'ring-2 ring-primary ring-offset-2': selected }">
     <!-- Image Header -->
     <div class="relative aspect-[4/3] overflow-hidden">
       <div class="absolute inset-0 bg-slate-200 animate-pulse" v-if="!imageUrl"></div>
@@ -69,12 +106,26 @@ const expanded = ref(false)
         <span class="text-white/80 text-xs font-semibold uppercase tracking-wider">{{ hiddenLabel }}</span>
       </div>
       <!-- Overlays -->
-      <div class="absolute top-3 left-3 flex gap-2">
+      <div class="absolute top-3 left-3 flex flex-wrap items-center gap-2">
+        <button
+          v-if="selectable && !isHidden"
+          type="button"
+          @click="emit('select', props.item)"
+          :aria-pressed="selected"
+          :aria-label="selected ? t('selection.card.deselect') : t('selection.card.select')"
+          class="flex h-7 w-7 items-center justify-center rounded-full border shadow-sm backdrop-blur-md transition-colors"
+          :class="selected ? 'border-primary bg-primary text-white' : 'border-white/70 bg-white/80 text-slate-500 hover:bg-white'"
+        >
+          <Check v-if="selected" class="h-4 w-4" />
+        </button>
         <Badge v-if="isRecommended && !isHidden" variant="default" class="bg-emerald-500/90 backdrop-blur-md border-none shadow-sm">
           {{ t('results.card.curated') }}
         </Badge>
         <Badge v-if="isRuleHidden" variant="secondary" class="bg-slate-900/75 text-white border-none backdrop-blur-md shadow-sm">
           {{ t('results.card.blacklisted') }}
+        </Badge>
+        <Badge v-if="businessBadge" variant="secondary" class="backdrop-blur-md shadow-sm" :class="businessBadge.className">
+          {{ businessBadge.label }}
         </Badge>
       </div>
       <div class="absolute top-3 right-3 flex gap-1.5">
@@ -172,6 +223,57 @@ const expanded = ref(false)
       </div>
     </CardContent>
 
+    <div
+      v-if="!isHidden && (watchEnabled || localWatchStatus !== 'none')"
+      class="px-4 pb-3"
+    >
+      <Button
+        v-if="localWatchStatus === 'tracking'"
+        type="button"
+        size="sm"
+        variant="outline"
+        class="w-full border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800"
+        :disabled="watchPending"
+        :aria-busy="watchPending"
+        @click="emit('pause-track', props.item)"
+      >
+        <Loader2 v-if="watchPending" class="animate-spin" />
+        <Pause v-else />
+        {{ watchPending ? t('watchTargets.card.updating') : t('watchTargets.card.tracking') }}
+      </Button>
+      <Button
+        v-else-if="localWatchStatus === 'paused'"
+        type="button"
+        size="sm"
+        variant="secondary"
+        class="w-full"
+        :disabled="watchPending"
+        :aria-busy="watchPending"
+        @click="emit('resume-track', props.item)"
+      >
+        <Loader2 v-if="watchPending" class="animate-spin" />
+        <Play v-else />
+        {{ watchPending ? t('watchTargets.card.updating') : t('watchTargets.card.resume') }}
+      </Button>
+      <Button
+        v-else
+        type="button"
+        size="sm"
+        variant="outline"
+        class="w-full"
+        :disabled="watchPending"
+        :aria-busy="watchPending"
+        @click="emit('track', props.item)"
+      >
+        <Loader2 v-if="watchPending" class="animate-spin" />
+        <Radar v-else />
+        {{ watchPending ? t('watchTargets.card.adding') : t('watchTargets.card.add') }}
+      </Button>
+      <p v-if="watchError" class="mt-2 text-xs leading-5 text-rose-600" role="alert">
+        {{ watchError }}
+      </p>
+    </div>
+
     <CardFooter class="px-4 py-3 bg-slate-50/30 border-t border-slate-100/60 flex items-center justify-between text-[10px]">
       <div class="flex items-center gap-3 text-slate-400">
         <div class="flex items-center gap-1">
@@ -183,9 +285,19 @@ const expanded = ref(false)
           <span>{{ crawlTime }}</span>
         </div>
       </div>
-      <a :href="info.商品链接" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 text-primary font-bold hover:gap-1.5 transition-all">
-        {{ t('results.card.detail') }} <ExternalLink class="w-3 h-3" />
-      </a>
+      <div class="flex items-center gap-3">
+        <button
+          v-if="selectable && !isHidden"
+          type="button"
+          @click="emit('quick-import', props.item)"
+          class="flex items-center gap-1 rounded-full px-2 py-1 font-bold text-slate-600 transition-colors hover:bg-primary/10 hover:text-primary"
+        >
+          <ShoppingBag class="w-3 h-3" /> {{ t('selection.card.quickImport') }}
+        </button>
+        <a :href="info.商品链接" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 text-primary font-bold hover:gap-1.5 transition-all">
+          {{ t('results.card.detail') }} <ExternalLink class="w-3 h-3" />
+        </a>
+      </div>
     </CardFooter>
   </Card>
 </template>

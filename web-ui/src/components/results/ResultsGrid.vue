@@ -1,18 +1,40 @@
 <script setup lang="ts">
 import type { ResultItem } from '@/types/result.d.ts'
+import type { SelectionBusinessState } from '@/types/selection.d.ts'
+import type { WatchTargetStatusItem } from '@/types/watchlist.d.ts'
 import { useI18n } from 'vue-i18n'
 import ResultCard from './ResultCard.vue'
 
 interface Props {
   results: ResultItem[]
   isLoading: boolean
+  selectable?: boolean
+  selectedIds?: Set<string>
+  businessStates?: Record<string, SelectionBusinessState | undefined>
+  watchTargets?: Record<string, WatchTargetStatusItem | undefined>
+  watchPendingIds?: Set<string>
+  watchErrors?: Record<string, string | undefined>
+  watchEnabled?: boolean
 }
 
-defineProps<Props>()
+withDefaults(defineProps<Props>(), {
+  selectable: false,
+  selectedIds: () => new Set<string>(),
+  businessStates: () => ({}),
+  watchTargets: () => ({}),
+  watchPendingIds: () => new Set<string>(),
+  watchErrors: () => ({}),
+  watchEnabled: false,
+})
 const { t } = useI18n()
 
 const emit = defineEmits<{
   (e: 'toggle-block', item: ResultItem): void
+  (e: 'select', item: ResultItem): void
+  (e: 'quick-import', item: ResultItem): void
+  (e: 'track', item: ResultItem): void
+  (e: 'pause-track', item: ResultItem): void
+  (e: 'resume-track', item: ResultItem): void
 }>()
 const skeletonItems = Array.from({ length: 8 }, (_, index) => index)
 </script>
@@ -46,7 +68,24 @@ const skeletonItems = Array.from({ length: 8 }, (_, index) => index)
       {{ t('results.grid.empty') }}
     </div>
     <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-      <ResultCard v-for="item in results" :key="item.商品信息.商品ID" :item="item" @toggle-block="emit('toggle-block', $event)" />
+      <ResultCard
+        v-for="item in results"
+        :key="item.商品信息.商品ID"
+        :item="item"
+        :selectable="selectable"
+        :selected="selectedIds.has(item.商品信息.商品ID)"
+        :business-state="businessStates[item.商品信息.商品ID] || null"
+        :watch-target="watchTargets[item.商品信息.商品ID] || null"
+        :watch-pending="watchPendingIds.has(item.商品信息.商品ID)"
+        :watch-error="watchErrors[item.商品信息.商品ID] || null"
+        :watch-enabled="watchEnabled"
+        @toggle-block="emit('toggle-block', $event)"
+        @select="emit('select', $event)"
+        @quick-import="emit('quick-import', $event)"
+        @track="emit('track', $event)"
+        @pause-track="emit('pause-track', $event)"
+        @resume-track="emit('resume-track', $event)"
+      />
     </div>
   </div>
 </template>

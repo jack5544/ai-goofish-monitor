@@ -17,6 +17,10 @@ from src.api.routes import (
     login_state,
     websocket,
     accounts,
+    auth,
+    selection_bridge,
+    selection_library,
+    watchlist,
 )
 from src.api.dependencies import (
     set_process_service,
@@ -31,6 +35,8 @@ from src.services.task_generation_service import TaskGenerationService
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.infrastructure.config.settings import settings as app_settings
+from src.infrastructure.config.settings import watchlist_settings
+from src.services.watchlist_service import maybe_start_watchlist_scheduler
 
 
 # 全局服务实例
@@ -82,16 +88,23 @@ async def lifespan(app: FastAPI):
     # 加载定时任务
     await scheduler_service.reload_jobs(tasks_list)
     scheduler_service.start()
+    watchlist_scheduler = maybe_start_watchlist_scheduler(
+        watchlist.get_watchlist_service(),
+        watchlist_settings,
+    )
 
     print("应用启动完成")
 
-    yield
-
-    # 关闭时
-    print("正在关闭应用...")
-    scheduler_service.stop()
-    await process_service.stop_all()
-    print("应用已关闭")
+    try:
+        yield
+    finally:
+        # 关闭时
+        print("正在关闭应用...")
+        if watchlist_scheduler is not None:
+            watchlist_scheduler.stop()
+        scheduler_service.stop()
+        await process_service.stop_all()
+        print("应用已关闭")
 
 
 # 创建 FastAPI 应用
@@ -103,6 +116,10 @@ app = FastAPI(
 )
 
 # 注册路由
+app.include_router(auth.router)
+app.include_router(selection_bridge.router)
+app.include_router(selection_library.router)
+app.include_router(watchlist.router)
 app.include_router(tasks.router)
 app.include_router(dashboard.router)
 app.include_router(logs.router)
@@ -131,22 +148,9 @@ async def health_check():
     return {"status": "healthy", "message": "服务正常运行"}
 
 
-# 认证状态检查端点
-from fastapi import Request, HTTPException
+# 认证状态检查端点由 src/api/routes/auth.py 提供
+from fastapi import Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
-
-class LoginRequest(BaseModel):
-    username: str
-    password: str
-
-
-@app.post("/auth/status")
-async def auth_status(payload: LoginRequest):
-    """检查认证状态"""
-    if payload.username == app_settings.web_username and payload.password == app_settings.web_password:
-        return {"authenticated": True, "username": payload.username}
-    raise HTTPException(status_code=401, detail="认证失败")
 
 
 # 主页路由 - 服务 Vue 3 SPA

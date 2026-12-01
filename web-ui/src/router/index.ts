@@ -41,6 +41,12 @@ const routes = [
         meta: { titleKey: 'routes.results', requiresAuth: true },
       },
       {
+        path: 'library',
+        name: 'SelectionLibrary',
+        component: () => import('@/views/SelectionLibraryView.vue'),
+        meta: { titleKey: 'routes.library', requiresAuth: true },
+      },
+      {
         path: 'logs',
         name: 'Logs',
         component: () => import('@/views/LogsView.vue'),
@@ -75,16 +81,24 @@ function updateDocumentTitle() {
   document.title = titleKey ? `${t(titleKey)} - ${appName}` : appName
 }
 
-router.beforeEach((to, _from, next) => {
-  const { isAuthenticated } = useAuth()
+// 路由守卫以服务端会话为准：localStorage 标记只决定 UI，不参与授权。
+router.beforeEach(async (to) => {
+  const { ensureSessionChecked } = useAuth()
 
-  if (to.meta.requiresAuth && !isAuthenticated.value) {
-    next({ name: 'Login', query: { redirect: to.fullPath } })
-  } else if (to.name === 'Login' && isAuthenticated.value) {
-    next({ name: 'Dashboard' })
-  } else {
-    next()
+  if (to.meta.requiresAuth) {
+    const verified = await ensureSessionChecked()
+    if (!verified) {
+      return { name: 'Login', query: { redirect: to.fullPath } }
+    }
+    return true
   }
+
+  if (to.name === 'Login') {
+    const verified = await ensureSessionChecked()
+    return verified ? { name: 'Dashboard' } : true
+  }
+
+  return true
 })
 
 router.afterEach(() => {

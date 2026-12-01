@@ -238,6 +238,32 @@ def _result_file_exists_sync(filename: str) -> bool:
     return row is not None
 
 
+async def load_visible_result_item(filename: str, item_id: str) -> dict | None:
+    """Load one current visible result so mutations never trust browser product fields."""
+    return await asyncio.to_thread(_load_visible_result_item_sync, filename, item_id)
+
+
+def _load_visible_result_item_sync(filename: str, item_id: str) -> dict | None:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT raw_json, status
+            FROM result_items
+            WHERE result_filename = ? AND item_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (filename, item_id),
+        ).fetchone()
+        if row is None:
+            return None
+        keywords = _load_blacklist_keywords_from_conn(conn, filename)
+    record = _parse_raw_record(str(row["raw_json"]), status=row["status"])
+    decorated = _decorate_record_visibility(record, row["status"], keywords)
+    return decorated if _is_record_visible(decorated) else None
+
+
 async def delete_result_file_records(filename: str) -> int:
     return await asyncio.to_thread(_delete_result_file_records_sync, filename)
 
