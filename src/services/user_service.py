@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from src.infrastructure.persistence.sqlite_connection import init_schema, sqlite_connection
 from src.services.web_session_service import hash_secret
+from src.services.wallet_service import grant_registration
 
 
 _EMAIL = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_+{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
@@ -94,7 +95,7 @@ class UserService:
             )
             conn.commit()
 
-    def verify_registration(self, email: str, token: str, password: str) -> str:
+    def verify_registration(self, email: str, token: str, password: str) -> int:
         now = int(time.time())
         token_hash = hash_secret(token)
         # The password is chosen with the redemption. Requesting an email does not set it.
@@ -121,8 +122,9 @@ class UserService:
                 "INSERT INTO platform_users (id, email, password_hash, verified_at) VALUES (?, ?, ?, ?)",
                 (user_id, email, password_hash, datetime.now(timezone.utc).isoformat()),
             )
+            grant = grant_registration(conn, user_id, email)
             conn.commit()
-        return user_id
+        return grant
 
     def authenticate(self, email: str, password: str) -> str | None:
         with sqlite_connection(self._db_path) as conn:

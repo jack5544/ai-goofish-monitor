@@ -1,0 +1,74 @@
+"""Authenticated wallet reads and administrator funding."""
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.api.dependencies import administrator_session, console_session
+from src.services.wallet_service import WalletError, WalletService
+from src.services.web_session_service import WebSessionRecord
+
+router = APIRouter(prefix="/api", tags=["wallet"])
+Member = Annotated[WebSessionRecord, Depends(console_session)]
+Admin = Annotated[WebSessionRecord, Depends(administrator_session)]
+
+
+def get_wallet_service():
+    return WalletService()
+
+
+Service = Annotated[WalletService, Depends(get_wallet_service)]
+Limit = Annotated[int, Query(ge=1, le=100)]
+Offset = Annotated[int, Query(ge=0)]
+
+
+class FundingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["recharge", "gift", "compensation", "correction"]
+    amount: str | None = Field(default=None, max_length=12)
+    receipt: str | None = Field(default=None, max_length=160)
+    reason: str | None = Field(default=None, max_length=300)
+    reversed_entry_id: str | None = Field(default=None, max_length=64)
+
+
+def wallet_http_error(exc: WalletError):
+    return HTTPException(exc.status, detail={"code": exc.code, "message": str(exc)})
+
+
+@router.get("/wallet")
+def own_wallet(session: Member, service: Service, limit: Limit = 50, offset: Offset = 0):
+    if session.is_admin:
+        return {"balance": "0.00", "version": 0, "registration_gift": "not_applicable", "entries": []}
+    try:
+        return service.snapshot(session.user_id, limit=limit, offset=offset)
+    except WalletError as exc:
+        raise wallet_http_error(exc) from exc
+
+
+@router.get("/admin/users")
+def users(admin: Admin, service: Service, limit: Limit = 50, offset: Offset = 0):
+    return {"users": service.users(limit, offset)}
+
+
+@router.get("/admin/users/{user_id}/wallet")
+def user_wallet(user_id: str, admin: Admin, service: Service, limit: Limit = 50, offset: Offset = 0):
+    try:
+        return service.snapshot(user_id, admin=True, limit=limit, offset=offset)
+    except WalletError as exc:
+        raise wallet_http_error(exc) from exc
+
+
+@router.post("/admin/users/{user_id}/funding/preview", status_code=201)
+def funding_preview(user_id: str, payload: FundingRequest, admin: Admin, service: Service):
+    try:
+        return service.preview(user_id, admin.user_id, **payload.model_dump())
+    except WalletError as exc:
+        raise wallet_http_error(exc) from exc
+
+
+@router.post("/admin/funding/{preview_id}/confirm")
+def funding_confirm(preview_id: str, admin: Admin, service: Service):
+    try:
+        return service.confirm(preview_id, admin.user_id)
+    except WalletError as exc:
+        raise wallet_http_error(exc) from exc

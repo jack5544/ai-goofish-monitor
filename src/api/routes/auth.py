@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from src.api.dependencies import get_web_session_service, require_web_session
 from src.infrastructure.config.settings import settings as app_settings
+from src.services.wallet_service import format_rmb
 from src.services.user_service import (
     InvalidVerification,
     UserService,
@@ -182,10 +183,10 @@ def verify_registration(
 ):
     email = _registration_email(request, payload.email)
     try:
-        users.verify_registration(email, payload.code, payload.password)
+        amount = users.verify_registration(email, payload.code, payload.password)
     except InvalidVerification:
         raise HTTPException(status_code=400, detail={"code": "invalid_verification"}) from None
-    return {"verified": True}
+    return {"verified": True, "registration_gift": "granted" if amount else "exhausted", "amount": format_rmb(amount)}
 
 
 @router.post("/status")

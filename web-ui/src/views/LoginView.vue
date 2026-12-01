@@ -59,8 +59,10 @@ async function handleRegistration() {
       return
     }
     if (verify) {
+      const outcome = await response.json()
       toggleRegistration()
-      notice.value = t('login.signup.verified')
+      notice.value = t(outcome.registration_gift === 'granted'
+        ? 'wallet.granted' : 'wallet.verifiedExhausted')
     } else {
       codeSent.value = true
       notice.value = t('login.signup.checkInbox')

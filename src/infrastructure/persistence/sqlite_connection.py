@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 from src.infrastructure.persistence.storage_names import DEFAULT_DATABASE_PATH
+from src.infrastructure.persistence.wallet_schema import WALLET_SCHEMA
 
 
 BUSY_TIMEOUT_MS = 5000
@@ -254,6 +255,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_watch_observations_media(conn)
     _migrate_tasks_visual_relevance(conn)
     _migrate_platform_identity(conn)
+    for statement in WALLET_SCHEMA:
+        conn.execute(statement)
     conn.commit()
 
 
