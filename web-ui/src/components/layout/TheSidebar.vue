@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { 
+  Wallet,
   LayoutDashboard, 
   ListTodo, 
   Users, 
@@ -25,6 +26,8 @@ const { t } = useI18n()
 const navItems = computed(() => [
   { to: '/dashboard', label: t('sidebar.dashboard'), icon: LayoutDashboard },
   { to: '/tasks', label: t('sidebar.tasks'), icon: ListTodo },
+  { to: '/wallet', label: t('wallet.title'), icon: Wallet },
+  { to: '/admin/users', admin: true, label: t('wallet.users'), icon: Users },
   { to: '/accounts', admin: true, label: t('sidebar.accounts'), icon: Users },
   { to: '/results', label: t('sidebar.results'), icon: Layers },
   { to: '/library', admin: true, label: t('sidebar.library'), icon: Boxes },

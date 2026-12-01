@@ -23,6 +23,18 @@ const routes = [
         meta: { titleKey: 'routes.dashboard', requiresAuth: true },
       },
       {
+        path: 'wallet',
+        name: 'Wallet',
+        component: () => import('@/views/WalletView.vue'),
+        meta: { titleKey: 'wallet.title', requiresAuth: true },
+      },
+      {
+        path: 'admin/users',
+        name: 'AdminUsers',
+        component: () => import('@/views/AdminUsersView.vue'),
+        meta: { titleKey: 'wallet.users', requiresAuth: true, requiresAdmin: true },
+      },
+      {
         path: 'tasks',
         name: 'Tasks',
         component: () => import('@/views/TasksView.vue'),

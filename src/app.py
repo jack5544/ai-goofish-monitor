@@ -21,6 +21,7 @@ from src.api.routes import (
     selection_bridge,
     selection_library,
     watchlist,
+    wallet,
 )
 from src.api.dependencies import (
     administrator_session,
@@ -120,6 +121,7 @@ app = FastAPI(
 
 # 注册路由
 app.include_router(auth.router)
+app.include_router(wallet.router)
 app.include_router(selection_bridge.router, dependencies=[Depends(administrator_session)])
 app.include_router(selection_library.router, dependencies=[Depends(administrator_session)])
 app.include_router(watchlist.router, dependencies=[Depends(administrator_session)])

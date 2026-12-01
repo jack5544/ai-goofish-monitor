@@ -182,3 +182,34 @@ def test_runtime_notifications_follow_session_owner(console_clients, monkeypatch
     sockets[0].close.assert_awaited_once_with(code=1008)
     assert sockets[0] not in active
     sockets[1].send_json.assert_not_awaited()
+
+
+def test_manual_funding_moves_balance_through_default_routes(console_clients):
+    a, b, admin, deliveries = console_clients
+    a_id, a_csrf = signup(a, deliveries, "wallet-a@example.invalid")
+    b_id, _ = signup(b, deliveries, "wallet-b@example.invalid")
+    assert a.get("/api/wallet").json()["balance"] == "3.00"
+    assert a.get("/api/wallet").json()["entries"][0]["kind"] == "registration_gift"
+    assert a.get(f"/api/admin/users/{b_id}/wallet").status_code == 403
+    url = f"/api/admin/users/{a_id}/funding/preview"
+    body = {"kind": "recharge", "amount": "12.30", "receipt": "wallet-demo-01"}
+    assert a.post(url, json=body, headers=a_csrf).status_code == 403
+    login = admin.post("/auth/status", json={"username": "admin", "password": "admin123"})
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert {row["id"] for row in admin.get("/api/admin/users").json()["users"]} == {a_id, b_id}
+    assert admin.post(url, json=body).status_code == 403
+    created = admin.post(url, json=body, headers=headers)
+    assert created.status_code == 201, created.text
+    proposal = created.json()
+    assert proposal["balance_before"] == "3.00" and proposal["balance_after"] == "15.30"
+    assert a.get("/api/wallet").json()["balance"] == "3.00"
+    confirm = f"/api/admin/funding/{proposal['id']}/confirm"
+    assert a.post(confirm, headers=a_csrf).status_code == 403
+    posted = admin.post(confirm, headers=headers)
+    assert posted.status_code == 200, posted.text
+    assert posted.json() == admin.post(confirm, headers=headers).json()
+    new = a.get("/api/wallet", params={"user_id": b_id}).json()
+    assert new["balance"] == "15.30"
+    assert [row["amount"] for row in new["entries"]] == ["12.30", "3.00"]
+    assert "receipt" not in new["entries"][0]
+    assert b.get("/api/wallet").json()["balance"] == "3.00"
