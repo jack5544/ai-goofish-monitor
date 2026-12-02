@@ -1,7 +1,8 @@
 import pytest
 
 from src.services.demand_filter import (
-    apply_requirement_decision, explicit_requested_size, grounded_requirements, title_contradicts_requested_size,
+    apply_requirement_decision, explicit_requested_size, grounded_requirements, listing_matches_reference_text,
+    reference_text_filter, title_contradicts_requested_size,
 )
 
 
@@ -31,6 +32,36 @@ def test_only_clear_size_conflicts_are_skipped(title, skip):
     assert title_contradicts_requested_size(title, requested) is skip
     assert explicit_requested_size("不要44码") is None
     assert explicit_requested_size("44码以上") is None
+
+
+@pytest.mark.parametrize(("title", "description", "matches"), [
+    ("出一双AJ11大魔王，44，没盒子了", "", True),
+    ("大魔王 AJ11", "尺码４４", True),
+    ("AJ11 大魔王 EU44", "货号 AR0715-011", True),
+    ("AJ11 大魔王 44码", "价格44元", True),
+    ("AJ11 情人节 44码", "", False),
+    ("AJ110 大魔王 44码", "", False),
+    ("AJ11 大魔王 41码", "", False),
+    ("AJ11 大魔王 44.5", "", False),
+    ("AJ11 大魔王 144", "", False),
+    ("AJ11 大魔王", "¥44，卖鞋", False),
+    ("AJ11 大魔王 44元", "", False),
+    ("AJ11 大魔王", "标价 44", False),
+    ("AJ11 大魔王", "43-44码", False),
+    ("AJ11 大魔王 43码", "44码", False),
+    ("AJ11 大魔王 不是44码", "", False),
+    ("AJ11 大魔王", "只有UK 44", False),
+])
+def test_reference_search_uses_only_listing_text(title, description, matches):
+    conditions = reference_text_filter("aj11大魔王", "44码")
+    assert conditions == (("aj11", "大魔王"), 44)
+    assert listing_matches_reference_text(title, description, *conditions) is matches
+
+
+def test_extra_requirements_keep_full_analysis():
+    assert reference_text_filter("AJ11 大魔王", "44码 包含正品字段") is None
+    assert reference_text_filter("AJ11 大魔王", "43码或44码") is None
+    assert reference_text_filter("AJ11 大魔王", "尺码：４４码") == (("aj11", "大魔王"), 44)
 
 
 def test_all_required_checks_need_evidence_from_the_current_product():

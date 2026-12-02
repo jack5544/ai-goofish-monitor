@@ -21,10 +21,53 @@ _AMBIGUOUS_SIZE = re.compile(
 
 _SIZE_CLAUSE = re.compile(r"(?:尺码\s*[:：]?\s*)?\d{2}(?:\.\d+)?\s*码")
 _SIZE_PREFIX = re.compile(r"^((?:尺码\s*[:：]?\s*)?\d{2}(?:\.\d+)?\s*码)[\s,，；;]+(.+)$", re.DOTALL)
-_EXPLICIT_EU = re.compile(r"\bEUR?\s*(\d{2}(?:\.\d+)?)(?![\d.])", re.IGNORECASE)
+_EXPLICIT_EU = re.compile(r"(?<![a-z0-9])EUR?\s*(\d{2}(?:\.\d+)?)(?![\d.])", re.IGNORECASE)
 _AUTH_DECLARATION = re.compile(r"(?:必须|需要|须)?\s*(?:包含|含|有|注明)\s*正品(?:字段|声明)")
 _POSITIVE_AUTH = re.compile(r"正品|真品|正货|保真|保正")
 _NEGATIVE_AUTH = re.compile(r"(?:非|不是|并非)(?:正品|真品|正货)|不保正|不保真|不保证(?:是)?(?:正品|真品)|(?:正品|真品)不保证")
+_SEARCH_TERMS = re.compile(r"[a-z0-9]+|[\u3400-\u9fff]+")
+_PRICE_AMOUNT = re.compile(
+    r"(?:[¥$]|rmb|价格|售价|标价|到手价|运费)\s*[:=]?\s*\d+(?:\.\d+)?|"
+    r"\d+(?:\.\d+)?\s*(?:元|块钱|块|rmb)"
+)
+_BARE_SIZE = re.compile(r"(?<![\w.])\d{2}(?:\.\d+)?(?![\w.])")
+_LABELED_SIZE = re.compile(r"(?:尺码|鞋码)\s*[:=]?\s*(\d{2}(?:\.\d+)?)(?![\d.])")
+_SIZE_RANGE = re.compile(r"(?<![\w.])\d{2}(?:\.\d+)?\s*码?\s*[-–—~至到/+、]\s*\d{2}(?:\.\d+)?(?![\d.])")
+_NON_EU_SIZE = re.compile(r"(?<![a-z0-9])(?:us|uk|cm)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*cm(?![a-z0-9])")
+_NEGATED_SIZE = re.compile(r"(?:不是|并非|没有|非|无|不含)\s*(?:eu\s*)?\d{2}(?:\.\d+)?\s*码?")
+REFERENCE_STYLE = "候选商品主图的款式和配色与用户参考图相符"
+
+
+def reference_text_filter(keyword: str, description: str) -> tuple[tuple[str, ...], Decimal] | None:
+    """Use the shortcut when size is the only condition in the brief."""
+    brief = unicodedata.normalize("NFKC", description).strip()
+    terms = tuple(dict.fromkeys(_SEARCH_TERMS.findall(unicodedata.normalize("NFKC", keyword).casefold())))
+    size = explicit_requested_size(brief) if _SIZE_CLAUSE.fullmatch(brief) else None
+    if terms and size is not None:
+        return terms, size
+    return None
+
+
+def listing_matches_reference_text(
+    title: str, description: str, terms: tuple[str, ...], requested_size: Decimal,
+) -> bool:
+    listing = unicodedata.normalize("NFKC", f"{title}\n{description}").casefold()
+    for term in terms:
+        if term.isascii():
+            if not re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", listing):
+                return False
+        elif term not in listing:
+            return False
+
+    if _NEGATED_SIZE.search(listing) or _SIZE_RANGE.search(listing):
+        return False
+    sizes = {Decimal(match["size"]) for match in _SIZE.finditer(listing)}
+    sizes.update(Decimal(match[1]) for match in _EXPLICIT_EU.finditer(listing))
+    sizes.update(Decimal(match[1]) for match in _LABELED_SIZE.finditer(listing))
+    if not sizes:
+        bare_text = _NON_EU_SIZE.sub(" ", _PRICE_AMOUNT.sub(" ", listing))
+        sizes.update(Decimal(match[0]) for match in _BARE_SIZE.finditer(bare_text))
+    return sizes == {requested_size}
 
 
 def _original_clauses(original: str) -> tuple[str, ...]:
