@@ -23,6 +23,7 @@ def _row_to_task(row) -> Task:
     payload["keyword_rules"] = json.loads(payload.pop("keyword_rules_json") or "[]")
     payload["require_exact_title"] = bool(payload["require_exact_title"])
     payload["visual_filter_enabled"] = bool(payload["visual_filter_enabled"])
+    payload["ai_reference_enabled"] = bool(payload["ai_reference_enabled"])
     payload["visual_reference_images"] = json.loads(
         payload.pop("visual_reference_images_json") or "[]"
     )
@@ -131,14 +132,14 @@ class SqliteTaskRepository(TaskRepository):
                     ai_prompt_base_file, ai_prompt_criteria_file, account_state_file,
                     account_strategy, free_shipping, new_publish_option, region,
                     decision_mode, keyword_rules_json, require_exact_title, visual_filter_enabled,
-                    visual_reference_images_json, visual_similarity_threshold, is_running
+                    visual_reference_images_json, visual_similarity_threshold, ai_reference_enabled, is_running
                 ) VALUES (
                     :id, :owner_id, :task_name, :enabled, :keyword, :description, :analyze_images,
                     :max_pages, :personal_only, :min_price, :max_price, :cron,
                     :ai_prompt_base_file, :ai_prompt_criteria_file, :account_state_file,
                     :account_strategy, :free_shipping, :new_publish_option, :region,
                     :decision_mode, :keyword_rules_json, :require_exact_title, :visual_filter_enabled,
-                    :visual_reference_images_json, :visual_similarity_threshold, :is_running
+                    :visual_reference_images_json, :visual_similarity_threshold, :ai_reference_enabled, :is_running
                 )
                 """,
                 payload,
@@ -184,6 +185,7 @@ class SqliteTaskRepository(TaskRepository):
         values["keyword_rules_json"] = json.dumps(task.keyword_rules or [], ensure_ascii=False)
         values["require_exact_title"] = int(task.require_exact_title)
         values["visual_filter_enabled"] = int(task.visual_filter_enabled)
+        values["ai_reference_enabled"] = int(bool(task.ai_reference_enabled))
         values["visual_reference_images_json"] = json.dumps(
             task.visual_reference_images or [], ensure_ascii=False
         )

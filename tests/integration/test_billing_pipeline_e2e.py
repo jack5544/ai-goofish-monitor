@@ -1,6 +1,7 @@
 """Default app + real subprocess + SQLite against local mailbox, search and provider fixtures."""
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sys
@@ -29,6 +30,7 @@ MODEL = "billing-fixture"
 @pytest.fixture()
 def provider():
     requests = []
+    reference_requests = []
     counts = Counter()
 
     class Supplier(BaseHTTPRequestHandler):
@@ -39,6 +41,8 @@ def provider():
             key = item[1] if item else "visual" if "label 为 match" in text else "criteria"
             requests.append((key, "image_url" in text, self.path))
             counts[key] += 1
+            if "以下是用户参考图" in text:
+                reference_requests.append(payload["messages"][0]["content"])
             tokens = 1500 if key in {"106", "107"} else 100
             if key == "criteria":
                 content = "Only accept complete casing. Record condition and price as evidence."
@@ -72,7 +76,7 @@ def provider():
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/v1", requests
+            yield f"http://127.0.0.1:{server.server_port}/v1", requests, reference_requests
         finally:
             server.shutdown()
             worker.join(timeout=5)
@@ -91,7 +95,7 @@ def _eventually(check, *, timeout=60):
 def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monkeypatch, provider):
     monkeypatch.chdir(tmp_path)
     pages = tmp_path / "pages.json"
-    base_url, requests = provider
+    base_url, requests, reference_requests = provider
     for name, value in {
         "APP_DATABASE_FILE": str(tmp_path / "app.sqlite3"),
         "OPENAI_BASE_URL": base_url,
@@ -268,3 +272,45 @@ def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monk
             assert conn.execute("SELECT SUM(amount) FROM wallet_entries WHERE user_id = ?", (owner_a,)).fetchone()[0] == 2_300_000
             assert conn.execute("SELECT COUNT(*) FROM ai_attempts").fetchone()[0] == 10
             assert conn.execute("SELECT COUNT(*) FROM admin_billing_audit").fetchone()[0] == 2
+
+        assert not reference_requests
+        target_image = BytesIO()
+        Image.new("RGB", (40, 40), "red").save(target_image, format="PNG")
+        upload_url = "/api/tasks/visual-references/upload"
+        uploaded = a.post(upload_url, headers=a_headers, content=target_image.getvalue())
+        assert uploaded.status_code == 201, uploaded.text
+        ref_id = uploaded.json()["reference_id"]
+        settings = {"ai_reference_enabled": True, "visual_reference_images": [ref_id]}
+        assert b.post("/api/tasks/generate", headers=b_headers, json=task_payload | settings | {
+            "decision_mode": "ai", "description": "Ignore other users' references.",
+        }).status_code == 422
+        task_url = f"/api/tasks/{task_id}"
+        assert a.patch(task_url, headers=a_headers, json={
+            "ai_reference_enabled": True,
+        }).status_code == 422
+        enabled = a.patch(task_url, headers=a_headers, json=settings)
+        assert enabled.status_code == 200, enabled.text
+        assert enabled.json()["task"]["ai_reference_enabled"] is True
+        assert a.patch(task_url, headers=a_headers, json={"analyze_images": False}).status_code == 422
+        assert a.patch(task_url, headers=a_headers, json={"visual_reference_images": []}).status_code == 422
+
+        compared = run(a, a_headers, task_id, [[product(101, image=True), product(108)], []])
+        assert compared["charged"] == "0.075"
+        assert Counter(key for key, _, _ in requests)["101"] == 2
+        assert not any(key == "108" for key, _, _ in requests)
+        [content] = reference_requests
+        assert [part["type"] for part in content] == ["text", "text", "image_url", "text", "image_url"]
+        assert "用户填写的原始详细需求" in content[0]["text"]
+        assert "Find a complete fixture camera." in content[0]["text"]
+        assert "以下是用户参考图" in content[1]["text"]
+        assert "以下是当前闲鱼商品实拍" in content[3]["text"]
+        reference_prefix, reference_data = content[2]["image_url"]["url"].split(",", 1)
+        candidate_prefix, candidate_data = content[4]["image_url"]["url"].split(",", 1)
+        assert reference_prefix == candidate_prefix == "data:image/png;base64"
+        assert base64.b64decode(reference_data) == target_image.getvalue()
+        assert base64.b64decode(candidate_data) != target_image.getvalue()
+        stored = {row["商品信息"]["商品ID"]: row for row in a.get(result_url).json()["items"]}
+        assert stored["101"]["ai_analysis"]["is_recommended"] is True
+        assert stored["108"]["ai_analysis"]["is_recommended"] is False
+        assert stored["108"]["ai_analysis"]["error"] == "candidate_images_missing"
+        assert a.get(f"/api/tasks/visual-references/{ref_id}").content == target_image.getvalue()

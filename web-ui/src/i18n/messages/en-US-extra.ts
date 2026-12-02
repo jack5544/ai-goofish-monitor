@@ -86,6 +86,9 @@ const enUSExtra = {
       visual: {
         title: 'Image relevance',
         enable: 'Enable image filtering',
+        aiTitle: 'Product reference images',
+        aiEnable: 'Compare with reference images',
+        aiHint: 'AI checks your requirements, reference images, and listing photos together.',
         choose: 'Add a reference image',
         dropHint: 'You can also drag one or more images here.',
         hint: 'Up to {limit} JPEG, PNG, or WebP images, 5 MB each.',

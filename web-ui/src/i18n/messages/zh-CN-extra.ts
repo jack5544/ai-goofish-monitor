@@ -86,6 +86,9 @@ const zhCNExtra = {
       visual: {
         title: '图片相关性',
         enable: '启用图片筛选',
+        aiTitle: '商品参考图',
+        aiEnable: '使用参考图对照',
+        aiHint: 'AI 会结合详细需求、参考图和闲鱼实拍一起判断。',
         choose: '添加参考图',
         dropHint: '也可以把一张或多张图片拖到这里。',
         hint: '最多 {limit} 张 JPEG、PNG 或 WebP，每张不超过 5 MB。',

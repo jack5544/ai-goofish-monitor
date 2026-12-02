@@ -525,8 +525,13 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     owner_id = task_config.get("owner_id") or ADMIN_USER_ID
     is_user_task = owner_id != ADMIN_USER_ID
     billing_run_id = task_config.get("billing_run_id") or uuid4().hex
+    decision_mode = str(task_config.get("decision_mode", "ai")).strip().lower()
+    if decision_mode not in {"ai", "keyword"}:
+        decision_mode = "ai"
+    ai_reference_enabled = decision_mode == "ai" and bool(task_config.get("ai_reference_enabled"))
+    keyword_visual_enabled = decision_mode == "keyword" and bool(task_config.get("visual_filter_enabled"))
     reference_paths = []
-    if task_config.get("visual_filter_enabled"):
+    if ai_reference_enabled or keyword_visual_enabled:
         store = get_visual_reference_store()
         if is_user_task:
             store = VisualReferenceStore(store.directory / "users" / owner_id)
@@ -534,7 +539,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             try:
                 reference_paths.append(str(store.path(reference)))
             except (InvalidReferenceImage, FileNotFoundError):
-                log_time("参考图片不可读取，已跳过。")
+                log_time("参考图片不可读取。")
+                if ai_reference_enabled:
+                    reference_paths.clear()
+                    break
 
     async def notify_for_task(item, reason):
         if not is_user_task:
@@ -544,18 +552,20 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     min_price = task_config.get("min_price")
     max_price = task_config.get("max_price")
     ai_prompt_text = task_config.get("ai_prompt_text", "")
+    description = str(task_config.get("description") or "").strip()
+    if ai_reference_enabled and ai_prompt_text and description:
+        ai_prompt_text += f"\n\n用户填写的原始详细需求（以此为准）：\n{description}"
     analyze_images = _should_analyze_images(task_config)
-    decision_mode = str(task_config.get("decision_mode", "ai")).strip().lower()
-    if decision_mode not in {"ai", "keyword"}:
-        decision_mode = "ai"
     keyword_rules = task_config.get("keyword_rules") or []
     require_exact_title = bool(task_config.get("require_exact_title"))
     deduplicate_ids = is_user_task or require_exact_title
-    paid_task = is_user_task and (decision_mode == "ai" or task_config.get("visual_filter_enabled"))
+    paid_task = is_user_task and (decision_mode == "ai" or keyword_visual_enabled)
     demand_fingerprint = operation_key(
         keyword, decision_mode, ai_prompt_text, analyze_images, keyword_rules,
         task_config.get("visual_reference_images"), task_config.get("visual_similarity_threshold"),
     ) if paid_task else None
+    if demand_fingerprint and ai_reference_enabled:
+        demand_fingerprint = operation_key(demand_fingerprint, "ai-reference-images")
     analysis_issue = None
     completed_analyses = 0
 
@@ -1221,7 +1231,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         seller_id=str(user_id) if user_id else None,
                                         zhima_credit_text=zhima_credit_text,
                                         registration_duration_text=registration_duration_text,
-                                        visual_filter_enabled=bool(task_config.get("visual_filter_enabled", False)),
+                                        visual_filter_enabled=keyword_visual_enabled,
+                                        ai_reference_enabled=ai_reference_enabled,
                                         visual_reference_images=tuple(reference_paths),
                                         owner_id=owner_id,
                                         task_id=task_config.get("id"),
