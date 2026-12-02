@@ -69,7 +69,10 @@ from src.services.result_storage_service import (
 )
 from src.services.seller_profile_cache import SellerProfileCache
 from src.services.remote_visual_relevance import RemoteVisualProvider
-from src.services.demand_filter import explicit_requested_size, title_contradicts_requested_size
+from src.services.demand_filter import (
+    REFERENCE_STYLE, explicit_requested_size, listing_matches_reference_text, reference_text_filter,
+    strict_item_prompt, title_contradicts_requested_size,
+)
 from src.services.visual_reference_store import InvalidReferenceImage, VisualReferenceStore, get_visual_reference_store
 from src.services.web_session_service import ADMIN_USER_ID
 from src.services.search_pagination import (
@@ -557,8 +560,18 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     requirements = tuple(task_config.get("demand_requirements") or ())
     if not requirements and ai_reference_enabled and ai_prompt_text and description:
         ai_prompt_text += f"\n\n用户填写的原始详细需求（以此为准）：\n{description}"
-    requested_size = explicit_requested_size(description) if requirements else None
     analyze_images = _should_analyze_images(task_config)
+    reference_text = (
+        reference_text_filter(keyword, description) if ai_reference_enabled and analyze_images and requirements else None
+    )
+    requested_size = explicit_requested_size(description) if requirements else None
+    if reference_text:
+        requirements = (REFERENCE_STYLE,)
+        ai_prompt_text = strict_item_prompt(
+            "仅根据标注为当前闲鱼商品实拍的第一张主图，和用户参考图比较款式与配色。"
+            "尺码和关键词已由系统核对。图片模糊或角度无法判断时填 unknown。",
+            requirements,
+        )
     keyword_rules = task_config.get("keyword_rules") or []
     require_exact_title = bool(task_config.get("require_exact_title"))
     deduplicate_ids = is_user_task or require_exact_title
@@ -569,6 +582,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     ) if paid_task else None
     if demand_fingerprint and ai_reference_enabled:
         demand_fingerprint = operation_key(demand_fingerprint, "ai-reference-images")
+    if demand_fingerprint and reference_text:
+        demand_fingerprint = operation_key(demand_fingerprint, description)
     analysis_issue = None
     completed_analyses = 0
 
@@ -1162,6 +1177,15 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                     detail_description = item_do.get("desc") or item_do.get("description")
                                     if isinstance(detail_description, str) and detail_description.strip():
                                         item_data["商品描述"] = detail_description.strip()[:4000]
+                                if reference_text and not listing_matches_reference_text(
+                                    item_data.get("商品标题") or "", item_data.get("商品描述") or "", *reference_text,
+                                ):
+                                    if item_id:
+                                        processed_ids.add(item_id)
+                                    else:
+                                        processed_links.add(unique_key)
+                                    log_time("刊登文字未确认搜索词和尺码，跳过图片核对。")
+                                    continue
                                 seller_do = await safe_get(
                                     detail_json, "data", "sellerDO", default={}
                                 )
@@ -1248,6 +1272,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         visual_filter_enabled=keyword_visual_enabled,
                                         ai_reference_enabled=ai_reference_enabled,
                                         demand_requirements=requirements,
+                                        reference_style_only=bool(reference_text),
                                         visual_reference_images=tuple(reference_paths),
                                         owner_id=owner_id,
                                         task_id=task_config.get("id"),

@@ -48,6 +48,7 @@ class ItemAnalysisJob:
     demand_fingerprint: str | None = None
     ai_reference_enabled: bool = False
     demand_requirements: tuple[str, ...] = ()
+    reference_style_only: bool = False
 
 
 class ItemAnalysisDispatcher:
@@ -138,7 +139,7 @@ class ItemAnalysisDispatcher:
     async def _process_job(self, job: ItemAnalysisJob) -> bool:
         record = copy.deepcopy(job.final_record)
         item_data = record.get("商品信息", {}) or {}
-        record["卖家信息"] = await self._load_seller_info(job)
+        record["卖家信息"] = {} if job.reference_style_only else await self._load_seller_info(job)
         record["ai_analysis"] = await self._build_analysis_result(job, record)
         await self._apply_visual_relevance(job, record)
         saved = await self._saver(record, job.keyword)
@@ -288,8 +289,9 @@ class ItemAnalysisDispatcher:
                             return self._build_ai_error_result(
                                 "闲鱼商品实拍不可用，无法与参考图核对。", error="candidate_images_missing",
                             )
+                        model_record = {"商品信息": {"商品ID": item_id}} if job.reference_style_only else record
                         ai_result = await self._ai_analyzer(
-                            record, image_paths, job.prompt_text,
+                            model_record, image_paths, job.prompt_text,
                             reference_image_paths=job.visual_reference_images,
                         )
                     else:
@@ -328,6 +330,9 @@ class ItemAnalysisDispatcher:
             return []
         item_data = record.get("商品信息", {}) or {}
         image_urls = item_data.get("商品图片列表", [])
+        if job.reference_style_only:
+            main_image = item_data.get("商品主图链接")
+            image_urls = [main_image] if main_image else (image_urls or [])[:1]
         if not image_urls:
             return []
         return await self._image_downloader(
