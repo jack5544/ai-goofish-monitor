@@ -1,7 +1,7 @@
 import pytest
 
 from src.services.demand_filter import (
-    apply_requirement_decision, explicit_requested_size, grounded_requirements, listing_matches_reference_text,
+    REFERENCE_STYLE, apply_requirement_decision, explicit_requested_size, grounded_requirements, listing_matches_reference_text,
     reference_text_filter, title_contradicts_requested_size,
 )
 
@@ -62,6 +62,34 @@ def test_extra_requirements_keep_full_analysis():
     assert reference_text_filter("AJ11 大魔王", "44码 包含正品字段") is None
     assert reference_text_filter("AJ11 大魔王", "43码或44码") is None
     assert reference_text_filter("AJ11 大魔王", "尺码：４４码") == (("aj11", "大魔王"), 44)
+
+
+@pytest.mark.parametrize(("source", "photo", "status", "count", "style_only", "approved"), [
+    ("listing_photo", None, "match", 1, True, True),
+    ("listing_photo", 0, "match", 1, True, True),
+    ("listing_photo", 1, "match", 1, True, True),
+    ("listing_photo", 2, "match", 1, True, False),
+    ("listing_photo", False, "match", 1, True, False),
+    ("listing_photo", None, "match", 0, True, False),
+    ("listing_photo", 0, "match", 1, False, False),
+    ("listing_photo", None, "match", 2, False, False),
+    ("listing_photo", None, "mismatch", 1, True, False),
+    ("listing_photo", None, "unknown", 1, True, False),
+    ("listing_text", None, "match", 1, True, False),
+])
+def test_single_reference_photo_has_unambiguous_evidence(source, photo, status, count, style_only, approved):
+    proof = "高帮鞋型、黑色鞋面和白色中底，侧面标志看不清"
+    check = {"id": 1, "source": source, "status": status, "evidence": proof}
+    if photo is not None:
+        check["image_index"] = photo
+    result = {"is_recommended": True, "criteria_analysis": {"checks": [check]}}
+    apply_requirement_decision(
+        result, (REFERENCE_STYLE,), {"商品信息": {"商品描述": proof}},
+        product_image_count=count, has_reference_check=True, reference_style_only=style_only,
+    )
+    assert result["is_recommended"] is approved
+    if approved:
+        assert check["image_index"] == 1
 
 
 def test_all_required_checks_need_evidence_from_the_current_product():

@@ -71,7 +71,7 @@ from src.services.seller_profile_cache import SellerProfileCache
 from src.services.remote_visual_relevance import RemoteVisualProvider
 from src.services.demand_filter import (
     REFERENCE_STYLE, explicit_requested_size, listing_matches_reference_text, reference_text_filter,
-    strict_item_prompt, title_contradicts_requested_size,
+    reference_style_prompt, title_contradicts_requested_size,
 )
 from src.services.visual_reference_store import InvalidReferenceImage, VisualReferenceStore, get_visual_reference_store
 from src.services.web_session_service import ADMIN_USER_ID
@@ -567,11 +567,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     requested_size = explicit_requested_size(description) if requirements else None
     if reference_text:
         requirements = (REFERENCE_STYLE,)
-        ai_prompt_text = strict_item_prompt(
-            "仅根据标注为当前闲鱼商品实拍的第一张主图，和用户参考图比较款式与配色。"
-            "尺码和关键词已由系统核对。图片模糊或角度无法判断时填 unknown。",
-            requirements,
-        )
+        ai_prompt_text = reference_style_prompt()
     keyword_rules = task_config.get("keyword_rules") or []
     require_exact_title = bool(task_config.get("require_exact_title"))
     deduplicate_ids = is_user_task or require_exact_title

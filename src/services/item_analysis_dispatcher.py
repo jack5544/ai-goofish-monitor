@@ -301,6 +301,7 @@ class ItemAnalysisDispatcher:
                             apply_requirement_decision(
                                 ai_result, job.demand_requirements, record, product_image_count=len(image_paths),
                                 has_reference_check=job.ai_reference_enabled,
+                                reference_style_only=job.reference_style_only,
                             )
                         journal.accept(ai_result)
             if not ai_result:
