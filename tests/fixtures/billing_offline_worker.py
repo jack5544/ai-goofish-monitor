@@ -96,6 +96,7 @@ class Page:
         elif path.path == "/item":
             item_id = parse_qs(path.query)["id"][0]
             item = next(item for page in self.pages for item in page if item["id"] == item_id)
+            assert not item.get("forbid_details"), "clearly incompatible item must not be fetched"
             images = [{"url": "https://fixture.invalid/image.png"}] if item.get("image") else []
             self.response = Response("/" + scraper.DETAIL_API_URL_PATTERN, {
                 "ret": ["SUCCESS"], "data": {"itemDO": {"imageInfos": images}, "sellerDO": {"sellerId": ""}},

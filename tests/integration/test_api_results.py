@@ -348,8 +348,8 @@ def test_results_blacklist_rules_hide_items_from_view_and_insights(tmp_path, mon
             "卖家信息": {"卖家昵称": "卖家B"},
             "ai_analysis": {
                 "analysis_source": "ai",
-                "is_recommended": False,
-                "reason": "不是目标机型",
+                "is_recommended": True,
+                "reason": "历史模型判定",
             },
         },
         {
@@ -455,7 +455,7 @@ def test_results_blacklist_rules_hide_items_from_view_and_insights(tmp_path, mon
     )
     assert include_hidden_resp.status_code == 200
     include_hidden_payload = include_hidden_resp.json()
-    assert include_hidden_payload["total_items"] == 3
+    assert include_hidden_payload["total_items"] == 2
     hidden_item = next(
         item for item in include_hidden_payload["items"]
         if item["商品信息"]["商品ID"] == "2002"
@@ -484,4 +484,4 @@ def test_results_blacklist_rules_hide_items_from_view_and_insights(tmp_path, mon
     download_resp = client.get("/api/results/files/macbook_air_m1_full_data.jsonl")
     assert download_resp.status_code == 200
     assert "MacBook Air Intel i5 8+256" in download_resp.text
-    assert "MacBook Pro Intel 13寸" in download_resp.text
+    assert "MacBook Pro Intel 13寸" not in download_resp.text

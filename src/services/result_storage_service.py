@@ -56,7 +56,7 @@ def _build_query_conditions(
     keyword_recommended_only: bool,
     exact_title_only: bool = False,
 ) -> tuple[str, list]:
-    conditions = ["result_filename = ?"]
+    conditions = ["result_filename = ?", "(analysis_source IS NOT 'ai' OR is_recommended = 1)"]
     params: list = [filename]
     if ai_recommended_only:
         conditions.append("is_recommended = 1")
@@ -328,6 +328,7 @@ def _load_visible_result_item_sync(filename: str, item_id: str) -> dict | None:
             SELECT raw_json, status
             FROM result_items
             WHERE result_filename = ? AND item_id = ?
+              AND (analysis_source IS NOT 'ai' OR is_recommended = 1)
             ORDER BY id DESC
             LIMIT 1
             """,
@@ -463,7 +464,8 @@ def _build_result_ndjson_sync(filename: str) -> str:
     bootstrap_sqlite_storage()
     with sqlite_connection() as conn:
         rows = conn.execute(
-            "SELECT raw_json FROM result_items WHERE result_filename = ? ORDER BY id ASC",
+            """SELECT raw_json FROM result_items WHERE result_filename = ?
+               AND (analysis_source IS NOT 'ai' OR is_recommended = 1) ORDER BY id ASC""",
             (filename,),
         ).fetchall()
     return "\n".join(str(row["raw_json"]) for row in rows)

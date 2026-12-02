@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Optional
 
 from src.keyword_rule_engine import build_search_text, evaluate_keyword_rules
+from src.services.demand_filter import apply_requirement_decision
 from src.services.visual_relevance import (
     VisualJudgment, VisualRelevanceProvider, decide_remote_visual_relevance, decide_visual_relevance,
 )
@@ -46,6 +47,7 @@ class ItemAnalysisJob:
     run_id: str | None = None
     demand_fingerprint: str | None = None
     ai_reference_enabled: bool = False
+    demand_requirements: tuple[str, ...] = ()
 
 
 class ItemAnalysisDispatcher:
@@ -161,8 +163,8 @@ class ItemAnalysisDispatcher:
         if job.decision_mode == "keyword":
             return self._build_keyword_result(job, record)
         if self._skip_ai_analysis and job.owner_id == ADMIN_USER_ID:
-            if job.ai_reference_enabled:
-                return self._build_ai_error_result("AI 图片对照未执行，无法推荐。")
+            if job.ai_reference_enabled or job.demand_requirements:
+                return self._build_ai_error_result("AI 需求核对未执行，无法推荐。")
             return self._build_skip_ai_result()
         return await self._run_ai_analysis(job, record)
 
@@ -293,6 +295,11 @@ class ItemAnalysisDispatcher:
                     else:
                         ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
                     if ai_result:
+                        if job.demand_requirements:
+                            apply_requirement_decision(
+                                ai_result, job.demand_requirements, record, product_image_count=len(image_paths),
+                                has_reference_check=job.ai_reference_enabled,
+                            )
                         journal.accept(ai_result)
             if not ai_result:
                 if job.owner_id != ADMIN_USER_ID:

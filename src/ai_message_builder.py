@@ -20,7 +20,8 @@ def build_analysis_text_prompt(
         "\n如果商品 JSON 中包含“价格参考”或 price_insight，请结合价格位置、历史走势、"
         "配置、成色、附件、卖家信息综合判断性价比。"
         "你可以额外输出可选字段 value_score(0-100) 和 value_summary，"
-        "但必须保留原有 is_recommended/reason 等字段。\n"
+        "这些估值维度只影响性价比分。推荐结论只取决于明确的筛选要求。"
+        "必须保留原有 is_recommended/reason 等字段。\n"
     )
     return f"""请基于你的专业知识和我的要求，分析以下完整的商品JSON数据：
 

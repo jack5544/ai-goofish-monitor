@@ -10,6 +10,7 @@ import re
 from src.config import STATE_FILE
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.scraper import scrape_xianyu
+from src.services.demand_filter import grounded_requirements, strict_item_prompt
 from src.services.task_run_service import RUN_HEARTBEAT_SECONDS, finish_run, new_run, renew_run, start_run
 from src.services.web_session_service import ADMIN_USER_ID
 
@@ -174,8 +175,15 @@ async def main():
                 with open(task["ai_prompt_criteria_file"], 'r', encoding='utf-8') as f_criteria:
                     criteria_text = f_criteria.read()
                 
-                # 动态组合成最终的Prompt
-                task['ai_prompt_text'] = base_prompt.replace("{{CRITERIA_SECTION}}", criteria_text)
+                description = str(task.get("description") or "").strip()
+                if os.path.normpath(task["ai_prompt_base_file"]) == os.path.normpath("prompts/base_prompt.txt") and description:
+                    requirements = grounded_requirements(description, criteria_text)
+                    if task.get("ai_reference_enabled"):
+                        requirements += ("候选商品实拍支持用户参考图所示的目标款式",)
+                    task["demand_requirements"] = requirements
+                    task["ai_prompt_text"] = strict_item_prompt(description, requirements)
+                else:
+                    task["ai_prompt_text"] = base_prompt.replace("{{CRITERIA_SECTION}}", criteria_text)
                 
                 # 验证生成的prompt是否有效
                 if len(task['ai_prompt_text']) < 100:

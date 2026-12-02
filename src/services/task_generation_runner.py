@@ -120,7 +120,6 @@ async def run_ai_generation_job(
             if generated_criteria is None:
                 generated_criteria = await generate_criteria(
                     user_description=req.description or "",
-                    reference_file_path="prompts/macbook_criteria.txt",
                     progress_callback=report_progress,
                 )
                 if generated_criteria and generated_criteria.strip():
