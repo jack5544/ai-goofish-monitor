@@ -107,11 +107,18 @@ def preview_visual_reference(
     )
 
 
-def _validate_reference_settings(request, payload, store, session_service):
-    ids = payload.visual_reference_images
-    if not ({"visual_reference_images", "visual_filter_enabled", "visual_similarity_threshold"} & payload.model_fields_set):
+def _validate_reference_settings(request, payload, store, session_service, existing=None):
+    fields = payload.model_fields_set
+    reference_fields = {"visual_reference_images", "visual_filter_enabled", "visual_similarity_threshold", "ai_reference_enabled"}
+    if not (reference_fields & fields or getattr(existing, "ai_reference_enabled", False)
+            and {"decision_mode", "analyze_images"} & fields):
         return
-    if not (ids or payload.visual_filter_enabled) and getattr(request.state, "console_session", None):
+    settings = existing.apply_update(payload) if existing is not None else payload
+    ids = settings.visual_reference_images
+    if settings.decision_mode == "ai" and settings.ai_reference_enabled:
+        if not settings.analyze_images or not ids:
+            raise HTTPException(status_code=422, detail="ai_reference_images_required")
+    if not (ids or settings.visual_filter_enabled) and getattr(request.state, "console_session", None):
         return
     session = require_web_session(request, session_service)
     require_csrf(request, session, session_service)
@@ -276,7 +283,7 @@ async def update_task(
         current_mode = getattr(existing_task, "decision_mode", "ai") or "ai"
         target_mode = task_update.decision_mode or current_mode
         _validate_user_task(service, task_update)
-        _validate_reference_settings(request, task_update, store, sessions)
+        _validate_reference_settings(request, task_update, store, sessions, existing_task)
         description_changed = (
             task_update.description is not None
             and task_update.description != existing_task.description

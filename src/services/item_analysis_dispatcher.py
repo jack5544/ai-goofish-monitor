@@ -21,7 +21,7 @@ from src.services.web_session_service import ADMIN_USER_ID
 
 SellerLoader = Callable[[str], Awaitable[dict]]
 ImageDownloader = Callable[[str, list[str], str], Awaitable[list[str]]]
-AIAnalyzer = Callable[[dict, list[str], str], Awaitable[Optional[dict]]]
+AIAnalyzer = Callable[..., Awaitable[Optional[dict]]]
 Notifier = Callable[[dict, str], Awaitable[None]]
 Saver = Callable[[dict, str], Awaitable[bool]]
 
@@ -45,6 +45,7 @@ class ItemAnalysisJob:
     task_id: int | None = None
     run_id: str | None = None
     demand_fingerprint: str | None = None
+    ai_reference_enabled: bool = False
 
 
 class ItemAnalysisDispatcher:
@@ -160,6 +161,8 @@ class ItemAnalysisDispatcher:
         if job.decision_mode == "keyword":
             return self._build_keyword_result(job, record)
         if self._skip_ai_analysis and job.owner_id == ADMIN_USER_ID:
+            if job.ai_reference_enabled:
+                return self._build_ai_error_result("AI 图片对照未执行，无法推荐。")
             return self._build_skip_ai_result()
         return await self._run_ai_analysis(job, record)
 
@@ -273,8 +276,22 @@ class ItemAnalysisDispatcher:
                             raise WalletError("billing_configuration_required", "AI 分析未启用或缺少分析标准。")
                     elif not job.prompt_text:
                         return self._build_ai_error_result("任务未配置AI prompt，跳过分析。")
+                    if job.ai_reference_enabled and not job.visual_reference_images:
+                        return self._build_ai_error_result(
+                            "参考图不可用，无法核对商品。", error="reference_images_missing",
+                        )
                     image_paths = await self._download_images(job, record)
-                    ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
+                    if job.ai_reference_enabled:
+                        if not image_paths:
+                            return self._build_ai_error_result(
+                                "闲鱼商品实拍不可用，无法与参考图核对。", error="candidate_images_missing",
+                            )
+                        ai_result = await self._ai_analyzer(
+                            record, image_paths, job.prompt_text,
+                            reference_image_paths=job.visual_reference_images,
+                        )
+                    else:
+                        ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
                     if ai_result:
                         journal.accept(ai_result)
             if not ai_result:

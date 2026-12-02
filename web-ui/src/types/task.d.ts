@@ -24,6 +24,7 @@ export interface Task {
   keyword_rules: string[];
   require_exact_title?: boolean;
   visual_filter_enabled?: boolean;
+  ai_reference_enabled?: boolean;
   visual_reference_images?: string[];
   visual_similarity_threshold?: number;
   is_running: boolean;
@@ -78,6 +79,7 @@ export interface TaskGenerateRequest {
   decision_mode?: 'ai' | 'keyword';
   require_exact_title?: boolean;
   visual_filter_enabled?: boolean;
+  ai_reference_enabled?: boolean;
   visual_reference_images?: string[];
   visual_similarity_threshold?: number;
   keyword_rules?: string[];

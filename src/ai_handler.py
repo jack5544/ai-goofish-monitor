@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import json
+import mimetypes
 import os
 import re
 import shutil
 import traceback
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlencode, urlparse, urlunparse, parse_qsl
 
 import requests
@@ -290,16 +292,16 @@ async def send_ntfy_notification(product_data, reason):
     return results
 
 
-async def get_ai_analysis(product_data, image_paths=None, prompt_text=""):
+async def get_ai_analysis(product_data, image_paths=None, prompt_text="", *, reference_image_paths=()):
     item = (product_data.get("商品信息") or {}).get("商品ID")
     with usage_operation("item_analysis", item_id=str(item) if item is not None else None) as journal:
-        result = await _get_ai_analysis(product_data, image_paths, prompt_text)
+        result = await _get_ai_analysis(product_data, image_paths, prompt_text, reference_image_paths=reference_image_paths)
         if result and not journal.paid:
             journal.accept()
         return result
 
 
-async def _get_ai_analysis(product_data, image_paths=None, prompt_text=""):
+async def _get_ai_analysis(product_data, image_paths=None, prompt_text="", *, reference_image_paths=()):
     """将完整的商品JSON数据和所有图片发送给 AI 进行分析（异步）。"""
     if not client:
         safe_print("   [AI分析] 错误：AI客户端未初始化，跳过分析。")
@@ -331,14 +333,28 @@ async def _get_ai_analysis(product_data, image_paths=None, prompt_text=""):
         for path in image_paths:
             base64_image = encode_image_to_base64(path)
             if base64_image:
-                image_data_urls.append(f"data:image/jpeg;base64,{base64_image}")
+                mime = mimetypes.guess_type(path)[0] or "image/jpeg"
+                image_data_urls.append(f"data:{mime};base64,{base64_image}")
+
+    reference_image_data_urls = []
+    if reference_image_paths:
+        if not image_data_urls:
+            raise ValueError("闲鱼商品实拍不可用，无法与参考图核对。")
+        for path in reference_image_paths:
+            encoded = encode_image_to_base64(path)
+            if not encoded:
+                raise ValueError("参考图不可用，无法核对商品。")
+            image_format = Path(path).suffix.lower().lstrip(".")
+            reference_image_data_urls.append(f"data:image/{image_format};base64,{encoded}")
 
     combined_text_prompt = build_analysis_text_prompt(
         product_details_json,
         system_prompt,
         include_images=bool(image_data_urls),
     )
-    user_content = build_user_message_content(combined_text_prompt, image_data_urls)
+    user_content = build_user_message_content(
+        combined_text_prompt, image_data_urls, reference_image_data_urls=reference_image_data_urls,
+    )
     messages = [{"role": "user", "content": user_content}]
 
     # 保存最终传输内容到日志文件
@@ -360,6 +376,7 @@ async def _get_ai_analysis(product_data, image_paths=None, prompt_text=""):
             "product_id": product_id,
             "title": item_info.get("商品标题", "无"),
             "image_count": len(image_data_urls),
+            "reference_image_count": len(reference_image_data_urls),
         }
         log_content = json.dumps(log_payload, ensure_ascii=False)
 

@@ -139,6 +139,7 @@ class Task(BaseModel):
     keyword_rules: List[str] = Field(default_factory=list)
     require_exact_title: bool = False
     visual_filter_enabled: bool = False
+    ai_reference_enabled: bool = False
     visual_reference_images: List[str] = Field(default_factory=list)
     visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     is_running: bool = False
@@ -198,6 +199,7 @@ class TaskCreate(BaseModel):
     keyword_rules: List[str] = Field(default_factory=list)
     require_exact_title: bool = False
     visual_filter_enabled: bool = False
+    ai_reference_enabled: bool = False
     visual_reference_images: List[str] = Field(default_factory=list)
     visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
 
@@ -274,6 +276,7 @@ class TaskUpdate(BaseModel):
     keyword_rules: Optional[List[str]] = None
     require_exact_title: Optional[bool] = None
     visual_filter_enabled: Optional[bool] = None
+    ai_reference_enabled: Optional[bool] = None
     visual_reference_images: Optional[List[str]] = None
     visual_similarity_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     is_running: Optional[bool] = None
@@ -347,6 +350,7 @@ class TaskGenerateRequest(BaseModel):
     keyword_rules: List[str] = Field(default_factory=list)
     require_exact_title: bool = False
     visual_filter_enabled: bool = False
+    ai_reference_enabled: bool = False
     visual_reference_images: List[str] = Field(default_factory=list)
     visual_similarity_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
 

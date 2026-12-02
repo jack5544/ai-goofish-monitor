@@ -45,6 +45,14 @@ const draggingReferences = ref(false)
 const brokenPreviews = ref(new Set<string>())
 let activeUpload: AbortController | undefined
 const referenceIds = computed<string[]>(() => form.value.visual_reference_images ?? [])
+const isAiMode = computed(() => form.value.decision_mode === 'ai')
+const useReferenceImages = computed({
+  get: () => Boolean(isAiMode.value ? form.value.ai_reference_enabled : form.value.visual_filter_enabled),
+  set: (enabled: boolean) => {
+    if (isAiMode.value) form.value.ai_reference_enabled = enabled
+    else form.value.visual_filter_enabled = enabled
+  },
+})
 const referenceLimit = 5
 const referenceTypes = ['image/jpeg', 'image/png', 'image/webp']
 const referenceUploadDisabled = computed(() => uploading.value || referenceIds.value.length >= referenceLimit)
@@ -344,7 +352,9 @@ function handleSubmit() {
   submitData.analyze_images = submitData.analyze_images !== false
   submitData.keyword_rules = decisionMode === 'keyword' ? keywordRules : []
   delete submitData.visual_similarity_threshold
-  if (decisionMode === 'keyword' && submitData.visual_filter_enabled && !referenceIds.value.length) {
+  submitData.ai_reference_enabled = decisionMode === 'ai' && submitData.analyze_images && Boolean(submitData.ai_reference_enabled)
+  const referenceEnabled = decisionMode === 'ai' ? submitData.ai_reference_enabled : submitData.visual_filter_enabled
+  if (referenceEnabled && !referenceIds.value.length) {
     referenceError.value = 'referenceRequired'
     document.getElementById('visual-reference-file')?.focus()
     return
@@ -427,13 +437,14 @@ function handleSubmit() {
         </div>
       </div>
 
-      <fieldset v-if="form.decision_mode === 'keyword'" class="space-y-3 rounded-xl border border-border p-3">
-        <legend class="px-1 text-sm font-semibold">{{ t('tasks.form.visual.title') }}</legend>
+      <fieldset v-if="!isAiMode || form.analyze_images !== false" class="space-y-3 rounded-xl border border-border p-3">
+        <legend class="px-1 text-sm font-semibold">{{ t(isAiMode ? 'tasks.form.visual.aiTitle' : 'tasks.form.visual.title') }}</legend>
         <div class="flex items-center gap-2">
-          <Switch id="visual-enabled" v-model="form.visual_filter_enabled" />
-          <Label for="visual-enabled">{{ t('tasks.form.visual.enable') }}</Label>
+          <Switch id="visual-enabled" v-model="useReferenceImages" />
+          <Label for="visual-enabled">{{ t(isAiMode ? 'tasks.form.visual.aiEnable' : 'tasks.form.visual.enable') }}</Label>
         </div>
-        <div v-if="form.visual_filter_enabled" class="space-y-3">
+        <p v-if="isAiMode" class="text-xs text-muted-foreground">{{ t('tasks.form.visual.aiHint') }}</p>
+        <div v-if="useReferenceImages" class="space-y-3">
           <div class="space-y-2 rounded-md border border-dashed p-3"
             :class="draggingReferences ? 'border-primary bg-primary/10' : 'border-border'"
             @dragover="dragReferences" @dragleave="leaveReferenceZone" @drop.prevent="dropReferences">
