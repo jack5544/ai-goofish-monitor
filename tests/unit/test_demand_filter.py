@@ -16,13 +16,13 @@ def test_generated_hard_requirements_must_be_exact_and_complete():
 
 
 @pytest.mark.parametrize(("title", "skip"), [
-    ("AJ11 41码 正品保证", True),
+    ("AJ11 41码 正品保证，感兴趣私聊吧～", True),
     ("AJ11【３７．５码】", True),
     ("AJ11 44码 正品保证", False),
     ("AJ11 实拍未知尺码", False),
     ("AJ11 41/42码", False),
     ("AJ11 41、42码", False),
-    ("AJ11 41码或42码", False),
+    ("AJ11 41码/42码", False),
     ("AJ11 41码 适合 44码", False),
 ])
 def test_only_clear_size_conflicts_are_skipped(title, skip):
