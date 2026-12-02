@@ -308,6 +308,10 @@ def test_results_export_csv_supports_unicode_filename(tmp_path, monkeypatch):
     assert 'filename="export.csv"' in disposition
     assert "filename*=UTF-8''%E6%BC%94%E7%A4%BA_full_data.csv" in disposition
 
+    download = client.get("/api/results/files/" + target_file.name)
+    assert download.status_code == 200
+    assert "filename*=UTF-8''" in download.headers["content-disposition"]
+
 
 def test_results_blacklist_rules_hide_items_from_view_and_insights(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
