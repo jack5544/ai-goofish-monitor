@@ -14,7 +14,7 @@ from src.domain.models.task_generation import TaskGenerationJob, TaskGenerationS
 
 DEFAULT_GENERATION_STEPS: tuple[tuple[str, str], ...] = (
     ("prepare", "接收创建请求"),
-    ("reference", "读取参考文件"),
+    ("reference", "读取买家原始需求"),
     ("prompt", "构建提示词"),
     ("llm", "调用 AI 生成标准"),
     ("persist", "保存分析标准"),

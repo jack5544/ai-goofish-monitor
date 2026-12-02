@@ -69,6 +69,7 @@ from src.services.result_storage_service import (
 )
 from src.services.seller_profile_cache import SellerProfileCache
 from src.services.remote_visual_relevance import RemoteVisualProvider
+from src.services.demand_filter import explicit_requested_size, title_contradicts_requested_size
 from src.services.visual_reference_store import InvalidReferenceImage, VisualReferenceStore, get_visual_reference_store
 from src.services.web_session_service import ADMIN_USER_ID
 from src.services.search_pagination import (
@@ -553,8 +554,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     max_price = task_config.get("max_price")
     ai_prompt_text = task_config.get("ai_prompt_text", "")
     description = str(task_config.get("description") or "").strip()
-    if ai_reference_enabled and ai_prompt_text and description:
+    requirements = tuple(task_config.get("demand_requirements") or ())
+    if not requirements and ai_reference_enabled and ai_prompt_text and description:
         ai_prompt_text += f"\n\n用户填写的原始详细需求（以此为准）：\n{description}"
+    requested_size = explicit_requested_size(description) if requirements else None
     analyze_images = _should_analyze_images(task_config)
     keyword_rules = task_config.get("keyword_rules") or []
     require_exact_title = bool(task_config.get("require_exact_title"))
@@ -1072,6 +1075,13 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                             and normalize_search_item_id(item.get("商品ID"))
                         ]
                         log_time(f"完整标题筛选：{len(basic_items)}/{before_filter} 条通过。")
+                    if requested_size is not None:
+                        before_filter = len(basic_items)
+                        basic_items = [
+                            item for item in basic_items
+                            if not title_contradicts_requested_size(item.get("商品标题") or "", requested_size)
+                        ]
+                        log_time(f"需求尺码粗筛：跳过 {before_filter - len(basic_items)} 条明确异码商品。")
                     historical_snapshots.extend(
                         record_market_snapshots(
                             keyword=storage_key,
@@ -1148,6 +1158,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                 item_do = await safe_get(
                                     detail_json, "data", "itemDO", default={}
                                 )
+                                if requirements and isinstance(item_do, dict):
+                                    detail_description = item_do.get("desc") or item_do.get("description")
+                                    if isinstance(detail_description, str) and detail_description.strip():
+                                        item_data["商品描述"] = detail_description.strip()[:4000]
                                 seller_do = await safe_get(
                                     detail_json, "data", "sellerDO", default={}
                                 )
@@ -1233,6 +1247,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         registration_duration_text=registration_duration_text,
                                         visual_filter_enabled=keyword_visual_enabled,
                                         ai_reference_enabled=ai_reference_enabled,
+                                        demand_requirements=requirements,
                                         visual_reference_images=tuple(reference_paths),
                                         owner_id=owner_id,
                                         task_id=task_config.get("id"),

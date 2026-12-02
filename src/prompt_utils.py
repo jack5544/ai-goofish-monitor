@@ -10,28 +10,12 @@ from src.infrastructure.external.ai_client import AIClient
 
 # The meta-prompt to instruct the AI
 META_PROMPT_TEMPLATE = """
-你是一位世界级的AI提示词工程大师。你的任务是根据用户提供的【购买需求】，模仿一个【参考范例】，为闲鱼监控机器人的AI分析模块（代号 EagleEye）生成一份全新的【分析标准】文本。
+从买家原文整理筛选条件。只返回一个 JSON 对象，键为 requirements，值为按原顺序排列的原文片段。
+每个片段必须逐字引用。不得添加原文之外的条件，不得把偏好改为限制，不得删掉限定。
+片段应覆盖整段需求，只能省略片段之间的空格或分隔标点。有多选一、否定范围或条件关系时原样保留整句。
 
-你的输出必须严格遵循【参考范例】的结构、语气和核心原则，但内容要完全针对用户的【购买需求】进行定制。最终生成的文本将作为AI分析模块的思考指南。
-
----
-这是【参考范例】（`macbook_criteria.txt`）：
-```text
-{reference_text}
-```
----
-
-这是用户的【购买需求】：
-```text
+买家原文：
 {user_description}
-```
----
-
-请现在开始生成全新的【分析标准】文本。请注意：
-1.  **只输出新生成的文本内容**，不要包含任何额外的解释、标题或代码块标记。
-2.  保留范例中的 `[V6.3 核心升级]`、`[V6.4 逻辑修正]` 等版本标记，这有助于保持格式一致性。
-3.  将范例中所有与 "MacBook" 相关的内容，替换为与用户需求商品相关的内容。
-4.  思考并生成针对新商品类型的“一票否决硬性原则”和“危险信号清单”。
 """
 
 ProgressCallback = Callable[[str, str], Awaitable[None]]
@@ -51,16 +35,6 @@ async def _report_progress(
 ) -> None:
     if progress_callback:
         await progress_callback(step_key, message)
-
-
-def _read_reference_text(reference_file_path: str) -> str:
-    try:
-        with open(reference_file_path, "r", encoding="utf-8") as file:
-            return file.read()
-    except FileNotFoundError:
-        raise FileNotFoundError(f"参考文件未找到: {reference_file_path}")
-    except IOError as exc:
-        raise IOError(f"读取参考文件失败: {exc}")
 
 
 def _strip_reasoning_blocks(text: str) -> str:
@@ -107,11 +81,11 @@ async def _close_ai_client(
 
 async def generate_criteria(
     user_description: str,
-    reference_file_path: str,
+    reference_file_path: str | None = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> str:
     """
-    Generates a new criteria file content using AI.
+    Generate exact demand excerpts. The old reference path is accepted for legacy callers.
     """
     ai_client = AIClient()
     active_error: BaseException | None = None
@@ -121,14 +95,11 @@ async def generate_criteria(
         if not ai_client.is_available():
             raise RuntimeError("AI客户端未初始化，无法生成分析标准。请检查.env配置。")
 
-        await _report_progress(progress_callback, "reference", "正在读取参考文件。")
-        print(f"正在读取参考文件: {reference_file_path}")
-        reference_text = _read_reference_text(reference_file_path)
+        await _report_progress(progress_callback, "reference", "正在读取买家原始需求。")
 
         await _report_progress(progress_callback, "prompt", "正在构建发送给 AI 的指令。")
         print("正在构建发送给AI的指令...")
         prompt = META_PROMPT_TEMPLATE.format(
-            reference_text=reference_text,
             user_description=user_description,
         )
 

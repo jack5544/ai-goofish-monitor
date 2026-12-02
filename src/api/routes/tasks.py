@@ -328,7 +328,6 @@ async def update_task(
                     if generated_criteria is None:
                         generated_criteria = await generate_criteria(
                             user_description=description_for_ai,
-                            reference_file_path="prompts/macbook_criteria.txt"
                         )
                         if generated_criteria and generated_criteria.strip():
                             journal.accept(generated_criteria)

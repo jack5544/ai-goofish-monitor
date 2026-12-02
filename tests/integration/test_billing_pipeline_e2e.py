@@ -45,17 +45,23 @@ def provider():
                 reference_requests.append(payload["messages"][0]["content"])
             tokens = 1500 if key in {"106", "107"} else 100
             if key == "criteria":
-                content = "Only accept complete casing. Record condition and price as evidence."
+                content = '{"requirements":["Find a complete fixture camera.","44码"]}'
             elif key == "visual":
                 content = '{"label":"uncertain","reason":"关键特征不可见"}'
             elif key == "104" and counts[key] == 1:
                 content = "malformed result"
             else:
                 accepted = key not in {"102", "103"}
+                checks = [
+                    {"id": 1, "status": "match" if accepted else "unknown", "source": "listing_text", "evidence": "fixture camera"},
+                    {"id": 2, "status": "match", "source": "listing_text", "evidence": "44码"},
+                ]
+                if "以下是用户参考图" in text:
+                    checks.append({"id": 3, "status": "match", "source": "listing_photo", "image_index": 1, "evidence": "目标款式构造一致"})
                 content = json.dumps({
                     "prompt_version": "v1", "is_recommended": accepted,
                     "reason": "fixture unsure" if key == "103" else "fixture assessment",
-                    "risk_tags": [], "criteria_analysis": {"seller_type": "个人"},
+                    "risk_tags": [], "criteria_analysis": {"seller_type": "个人", "checks": checks},
                 })
             body = json.dumps({
                 "id": f"response-{len(requests)}", "object": "chat.completion", "created": 1, "model": MODEL,
@@ -141,7 +147,7 @@ def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monk
         return profile["user_id"], {"X-CSRF-Token": profile["csrf_token"]}
 
     def product(id, title=None, *, image=False):
-        return {"id": str(id), "title": title or f"fixture camera {id}", "image": image}
+        return {"id": str(id), "title": title or f"fixture camera {id} 44码", "image": image}
 
     with ExitStack() as stack:
         a = stack.enter_context(TestClient(app))
@@ -166,7 +172,7 @@ def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monk
         task_payload = {"task_name": "fixture camera", "keyword": "fixture camera", "max_pages": 2,
                         "free_shipping": False, "personal_only": False, "require_exact_title": True}
         created = a.post("/api/tasks/generate", headers=a_headers, json=task_payload | {
-            "decision_mode": "ai", "description": "Find a complete fixture camera.", "analyze_images": True,
+            "decision_mode": "ai", "description": "Find a complete fixture camera. 44码", "analyze_images": True,
             "cron": "0 9 1 1 *", "owner_id": "administrator",
         })
         assert created.status_code == 202, created.text
@@ -204,9 +210,11 @@ def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monk
             ended = next(row for row in client.get(summary_url).json()["runs"] if row["id"] == run_id)
             logs = "\n".join(path.read_text(encoding="utf-8") for path in Path("logs").glob("*.log"))
             assert ended["state"] in {"completed", "paused_balance"}, logs
+            assert "clearly incompatible item must not be fetched" not in logs
             return ended
 
-        page_one = [product(101, image=True), product(199, "unrelated accessory"), product(102)]
+        mismatching_size = product(198, "fixture camera 41码") | {"forbid_details": True}
+        page_one = [product(101, image=True), product(199, "unrelated accessory"), mismatching_size, product(102)]
         page_two = [product(101, image=True), product(103), product(104)]
         first = run(a, a_headers, task_id, [page_one, page_two])
         assert first["charged"] == "0.30" and first["item_count"] == 4
@@ -218,7 +226,10 @@ def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monk
         visible = a.get(result_url, params={"ai_recommended_only": True}).json()
         assert {row["商品信息"]["商品ID"] for row in visible["items"]} == {"101", "104"}
         all_rows = a.get(result_url).json()["items"]
-        assert {row["商品信息"]["商品ID"] for row in all_rows} == {"101", "102", "103", "104"}
+        assert {row["商品信息"]["商品ID"] for row in all_rows} == {"101", "104"}
+        with sqlite_connection() as conn:
+            processed = conn.execute("SELECT item_id FROM result_items WHERE result_filename = ?", (filename,))
+            assert {item for (item,) in processed} == {"101", "102", "103", "104"}
         assert b.get(result_url).status_code == 404
 
         next_run = run(a, a_headers, task_id, [[product(101), product(105)], [product(104)]], scheduled=True)
@@ -309,8 +320,12 @@ def test_paid_two_page_collection_from_signup_to_funding_recovery(tmp_path, monk
         assert reference_prefix == candidate_prefix == "data:image/png;base64"
         assert base64.b64decode(reference_data) == target_image.getvalue()
         assert base64.b64decode(candidate_data) != target_image.getvalue()
-        stored = {row["商品信息"]["商品ID"]: row for row in a.get(result_url).json()["items"]}
-        assert stored["101"]["ai_analysis"]["is_recommended"] is True
-        assert stored["108"]["ai_analysis"]["is_recommended"] is False
-        assert stored["108"]["ai_analysis"]["error"] == "candidate_images_missing"
+        displayed = {row["商品信息"]["商品ID"]: row for row in a.get(result_url).json()["items"]}
+        assert displayed["101"]["ai_analysis"]["is_recommended"] is True
+        assert "108" not in displayed
+        with sqlite_connection() as conn:
+            raw = conn.execute(
+                "SELECT raw_json FROM result_items WHERE result_filename = ? AND item_id = '108'", (filename,),
+            ).fetchone()[0]
+        assert json.loads(raw)["ai_analysis"]["error"] == "candidate_images_missing"
         assert a.get(f"/api/tasks/visual-references/{ref_id}").content == target_image.getvalue()
