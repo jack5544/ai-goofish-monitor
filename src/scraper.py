@@ -70,7 +70,7 @@ from src.services.result_storage_service import (
 from src.services.seller_profile_cache import SellerProfileCache
 from src.services.remote_visual_relevance import RemoteVisualProvider
 from src.services.demand_filter import (
-    REFERENCE_STYLE, explicit_requested_size, listing_matches_reference_text, reference_text_filter,
+    REFERENCE_STYLE, requested_size_bounds, listing_matches_reference_text, reference_text_filter,
     reference_style_prompt, title_contradicts_requested_size,
 )
 from src.services.visual_reference_store import InvalidReferenceImage, VisualReferenceStore, get_visual_reference_store
@@ -564,7 +564,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     reference_text = (
         reference_text_filter(keyword, description) if ai_reference_enabled and analyze_images and requirements else None
     )
-    requested_size = explicit_requested_size(description) if requirements else None
+    requested_size = requested_size_bounds(description) if requirements else None
     if reference_text:
         requirements = (REFERENCE_STYLE,)
         ai_prompt_text = reference_style_prompt()
@@ -1269,6 +1269,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                         ai_reference_enabled=ai_reference_enabled,
                                         demand_requirements=requirements,
                                         reference_style_only=bool(reference_text),
+                                        batch_reference=ai_reference_enabled and analyze_images,
+                                        text_demand=description or keyword,
                                         visual_reference_images=tuple(reference_paths),
                                         owner_id=owner_id,
                                         task_id=task_config.get("id"),
@@ -1344,10 +1346,13 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                     ) from e
                 print(f"\n爬取过程中发生未知错误: {e}")
                 raise
+            else:
+                if analysis_dispatcher is not None:
+                    await analysis_dispatcher.join()
             finally:
                 if analysis_dispatcher is not None:
                     log_time("等待后台分析任务完成...")
-                    await analysis_dispatcher.join()
+                    await analysis_dispatcher.join(run_reference_batch=False)
                     analysis_issue = analysis_dispatcher.error_code
                     completed_analyses += analysis_dispatcher.completed_count
                 log_time("任务执行完毕，浏览器将在5秒后自动关闭...")

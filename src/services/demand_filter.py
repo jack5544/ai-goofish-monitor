@@ -145,11 +145,31 @@ def explicit_requested_size(description: str) -> Decimal | None:
     return next(iter(sizes)) if len(sizes) == 1 else None
 
 
-def title_contradicts_requested_size(title: str, requested: Decimal | None) -> bool:
+def requested_size_bounds(description: str) -> Decimal | tuple[Decimal, Decimal] | None:
+    text = unicodedata.normalize("NFKC", description).strip()
+    if not _ALTERNATIVES.search(text):
+        match = re.match(
+            r"^(?:尺码\s*[:：]?\s*)?(\d{2}(?:\.\d+)?)\s*(?:码\s*)?(?:到|至|[-~])"
+            r"\s*(\d{2}(?:\.\d+)?)\s*码", text,
+        )
+        if match:
+            lower, upper = (Decimal(size) for size in match.groups())
+            if lower <= upper:
+                return lower, upper
+    return explicit_requested_size(text)
+
+
+def title_contradicts_requested_size(
+    title: str, requested: Decimal | tuple[Decimal, Decimal] | None,
+) -> bool:
     if requested is None:
         return False
     listed = explicit_requested_size(title)
-    return listed is not None and listed != requested
+    if listed is None:
+        return False
+    if isinstance(requested, tuple):
+        return not requested[0] <= listed <= requested[1]
+    return listed != requested
 
 
 def _supports_explicit_condition(requirement: str, proof: str, source: str, listing_text: str) -> bool:

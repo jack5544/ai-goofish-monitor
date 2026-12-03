@@ -9,7 +9,8 @@ from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Optional
 
 from src.keyword_rule_engine import build_search_text, evaluate_keyword_rules
-from src.services.demand_filter import apply_requirement_decision
+from src.services.demand_filter import REFERENCE_STYLE, apply_requirement_decision, reference_style_prompt
+from src.services.reference_batch import reference_candidate_urls, screen_reference_text, visual_result_uncertain
 from src.services.visual_relevance import (
     VisualJudgment, VisualRelevanceProvider, decide_remote_visual_relevance, decide_visual_relevance,
 )
@@ -49,6 +50,9 @@ class ItemAnalysisJob:
     ai_reference_enabled: bool = False
     demand_requirements: tuple[str, ...] = ()
     reference_style_only: bool = False
+    batch_reference: bool = False
+    text_demand: str = ""
+    text_rejection: Optional[dict] = None
 
 
 class ItemAnalysisDispatcher:
@@ -75,6 +79,7 @@ class ItemAnalysisDispatcher:
         self._saver = saver
         self._visual_relevance_provider = visual_relevance_provider
         self._tasks: set[asyncio.Task] = set()
+        self._reference_jobs: list[ItemAnalysisJob] = []
         self.completed_count = 0
         self.error_code = None
 
@@ -91,13 +96,65 @@ class ItemAnalysisDispatcher:
         return seen
 
     def _enqueue(self, job):
+        if job.batch_reference:
+            self._reference_jobs.append(job)
+            return
         task = asyncio.create_task(self._process_with_limit(job))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def join(self) -> None:
+    async def join(self, *, run_reference_batch: bool = True) -> None:
+        reference_jobs, self._reference_jobs = self._reference_jobs, []
+        if run_reference_batch and reference_jobs:
+            screened = await asyncio.gather(*(self._screen_reference_job(job) for job in reference_jobs))
+            ready = [job for job in screened if job is not None]
+            visual_count = sum(job.text_rejection is None for job in ready)
+            print(f"   [两阶段筛选] 文字初筛 {len(reference_jobs)} 件，进入 VLM {visual_count} 件。")
+            for job in ready:
+                self._enqueue(replace(job, batch_reference=False))
         while self._tasks:
             await asyncio.gather(*tuple(self._tasks))
+
+    async def _screen_reference_job(self, job: ItemAnalysisJob) -> ItemAnalysisJob | None:
+        if job.reference_style_only:
+            return job
+        if self._skip_ai_analysis and job.owner_id == ADMIN_USER_ID:
+            return job
+        if self._skip_ai_analysis:
+            self.error_code = "billing_configuration_required"
+            return None
+        key = self._paid_key(job)
+        try:
+            async with self._semaphore:
+                item_id = (job.final_record.get("商品信息") or {}).get("商品ID")
+                requirements = job.demand_requirements or (job.text_demand,)
+                with usage_operation(
+                    "item_analysis", owner_id=job.owner_id, task_id=job.task_id, run_id=job.run_id,
+                    item_id=str(item_id or ""), operation_key=operation_key(key, "text-screen") if key else None,
+                ) as journal:
+                    result = journal.replay()
+                    if result is None:
+                        self._check_admission_paused()
+                        result = await screen_reference_text(
+                            self._ai_analyzer, job.final_record, job.text_demand, requirements, job.keyword,
+                        )
+                        if result:
+                            journal.accept(result)
+                if not result:
+                    raise WalletError("analysis_failed", "商品文字初筛未完成。")
+        except WalletError as exc:
+            self.error_code = self.error_code or exc.code
+            return None
+        except Exception as exc:
+            print(f"   [两阶段筛选] 文字初筛异常: {type(exc).__name__}")
+            self.error_code = self.error_code or "analysis_failed"
+            return None
+        if not result.get("is_recommended"):
+            return replace(job, reference_style_only=True, text_rejection=result)
+        return replace(
+            job, reference_style_only=True, prompt_text=reference_style_prompt(),
+            demand_requirements=(REFERENCE_STYLE,),
+        )
 
     async def _process_with_limit(self, job: ItemAnalysisJob) -> None:
         async with self._semaphore:
@@ -161,6 +218,8 @@ class ItemAnalysisDispatcher:
         return merged
 
     async def _build_analysis_result(self, job: ItemAnalysisJob, record: dict) -> dict:
+        if job.text_rejection is not None:
+            return {**job.text_rejection, "analysis_source": "ai", "keyword_hit_count": 0}
         if job.decision_mode == "keyword":
             return self._build_keyword_result(job, record)
         if self._skip_ai_analysis and job.owner_id == ADMIN_USER_ID:
@@ -294,6 +353,16 @@ class ItemAnalysisDispatcher:
                             model_record, image_paths, job.prompt_text,
                             reference_image_paths=job.visual_reference_images,
                         )
+                        if job.reference_style_only and visual_result_uncertain(ai_result):
+                            extra_urls = reference_candidate_urls(record.get("商品信息") or {})[1:]
+                            if extra_urls:
+                                self._cleanup_images(image_paths)
+                                image_paths = await self._image_downloader(str(item_id), extra_urls, job.task_name)
+                                if image_paths:
+                                    ai_result = await self._ai_analyzer(
+                                        model_record, image_paths, job.prompt_text,
+                                        reference_image_paths=job.visual_reference_images,
+                                    )
                     else:
                         ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
                     if ai_result:
@@ -332,8 +401,7 @@ class ItemAnalysisDispatcher:
         item_data = record.get("商品信息", {}) or {}
         image_urls = item_data.get("商品图片列表", [])
         if job.reference_style_only:
-            main_image = item_data.get("商品主图链接")
-            image_urls = [main_image] if main_image else (image_urls or [])[:1]
+            image_urls = reference_candidate_urls(item_data)[:1]
         if not image_urls:
             return []
         return await self._image_downloader(
